@@ -1,0 +1,175 @@
+import { useEffect, useState } from "react";
+import { AudioLines, Play, Upload } from "lucide-react";
+import { fetchAudiusTrending } from "@/lib/api";
+import { PLAYLISTS, tracksFrom } from "@/lib/catalog";
+import { saveLocalAudioFiles } from "@/lib/local-library";
+import { artwork } from "@/lib/media";
+import { playTrack, startDj } from "@/lib/playback";
+import { usePrefs } from "@/lib/prefs";
+import type { Track } from "@/lib/types";
+import { TrackCard } from "@/components/aura/track-card";
+
+function Rail({ title, tracks, hint }: { title: string; tracks: Track[]; hint?: string }) {
+  if (!tracks.length) return null;
+  return (
+    <section className="section">
+      <div className="section-head">
+        <div>
+          <h2>{title}</h2>
+          {hint ? <p className="note">{hint}</p> : null}
+        </div>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={`Reproducir ${title}`}
+          onClick={() => {
+            const first = tracks[0];
+            if (first) void playTrack(first, tracks);
+          }}
+        >
+          <Play />
+        </button>
+      </div>
+      <div className="rail">
+        {tracks.map((track) => (
+          <TrackCard key={track.id} track={track} queue={tracks} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function HomeView() {
+  const recents = usePrefs((state) => state.recents);
+  const liked = usePrefs((state) => state.liked);
+  const localTrackIds = usePrefs((state) => state.localTrackIds);
+  const known = usePrefs((state) => state.known);
+  const addLocalTracks = usePrefs((state) => state.addLocalTracks);
+  const remember = usePrefs((state) => state.remember);
+
+  const [bgTracks, setBgTracks] = useState<Track[]>([]);
+  const [uploadNote, setUploadNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAudiusTrending(controller.signal)
+      .then((tracks) => {
+        if (controller.signal.aborted || !tracks.length) return;
+        setBgTracks(tracks);
+        remember(tracks);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [remember]);
+
+  const recentTracks = tracksFrom(recents, known);
+  const likedTracks = tracksFrom(liked, known);
+  const localTracks = tracksFrom(localTrackIds, known);
+
+  return (
+    <div>
+      <button type="button" className="dj-banner panel" onClick={() => void startDj(bgTracks)}>
+        <span className="dj-mark" aria-hidden="true">
+          <AudioLines />
+        </span>
+        <span>
+          <p className="kicker">DJ</p>
+          <strong>Lo que has estado escuchando</strong>
+          <p>Una cola continua a partir de tu historial.</p>
+        </span>
+        <span className="play-btn" aria-hidden="true">
+          <Play />
+        </span>
+      </button>
+
+      <section className="section">
+        <div className="section-head">
+          <div>
+            <h2>Audio en 2º plano (Móvil)</h2>
+            <p className="note">Sigue sonando al salir del navegador o bloquear la pantalla, con panel de control.</p>
+          </div>
+          <label className="ghost-btn glass upload-pill">
+            <Upload />
+            <span className="full-label">Subir audio</span>
+            <span className="short-label">Subir</span>
+            <input
+              className="sr-file"
+              type="file"
+              accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac"
+              multiple
+              onChange={(event) => {
+                const files = event.target.files;
+                if (!files || !files.length) return;
+                void saveLocalAudioFiles(files)
+                  .then((saved) => {
+                    event.target.value = "";
+                    if (!saved.length) {
+                      setUploadNote("No se encontraron archivos de audio válidos.");
+                      return;
+                    }
+                    addLocalTracks(saved);
+                    setUploadNote(`${saved.length} pista(s) guardada(s) en tu móvil.`);
+                    const first = saved[0];
+                    if (first) void playTrack(first, saved);
+                  })
+                  .catch(() => setUploadNote("No se pudieron guardar los archivos de audio."));
+              }}
+            />
+          </label>
+        </div>
+        {uploadNote ? <p className="note">{uploadNote}</p> : null}
+        {localTracks.length > 0 ? (
+          <div className="rail">
+            {localTracks.map((track) => (
+              <TrackCard key={track.id} track={track} queue={localTracks} />
+            ))}
+          </div>
+        ) : null}
+        {bgTracks.length > 0 ? (
+          <div className="rail">
+            {bgTracks.map((track) => (
+              <TrackCard key={track.id} track={track} queue={bgTracks} />
+            ))}
+          </div>
+        ) : null}
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <div>
+            <h2>Para empezar</h2>
+            <p className="note">Elige un ambiente. No se guarda como playlist.</p>
+          </div>
+        </div>
+        <div className="rail">
+          {PLAYLISTS.map((playlist) => {
+            const tracks = tracksFrom(playlist.trackIds);
+            const cover = tracks[0];
+            return (
+              <button
+                key={playlist.id}
+                type="button"
+                className="genre-card"
+                onClick={() => {
+                  const first = tracks[0];
+                  if (first) void playTrack(first, tracks);
+                }}
+              >
+                {cover ? <img src={artwork(cover)} alt="" /> : null}
+                <span>
+                  {(() => {
+                    const label = playlist.name.replace(/^Aura\s+/i, "");
+                    return label.charAt(0).toUpperCase() + label.slice(1);
+                  })()}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <Rail title="Recientes" hint="Según lo que acabas de poner." tracks={recentTracks} />
+      <Rail title="Me gusta" tracks={likedTracks} />
+    </div>
+  );
+}

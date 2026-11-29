@@ -1,0 +1,493 @@
+import type { Track } from "../src/lib/types.ts";
+
+export type SpotifyTrackInput = {
+  title: string;
+  artist: string;
+  durationSec?: number;
+};
+
+export type ParsedSpotifyRef =
+  | { kind: "playlist" | "album" | "track"; id: string }
+  | { kind: "shortlink"; url: string };
+
+const SPOTIFY_RESOURCE_RE =
+  /(?:https?:\/\/(?:open|play)\.spotify\.com\/(?:intl-[a-z-]+\/)?(playlist|album|track)\/|spotify:(playlist|album|track):)([A-Za-z0-9]{10,})/;
+
+const SPOTIFY_SHORTLINK_RE = /^https:\/\/(?:spotify\.link|spoti\.fi|spotify\.app\.link)\/[A-Za-z0-9_-]+/i;
+
+export function cleanTitle(raw: string): string {
+  return raw
+    .replace(/\s*[([].*?(official|oficial|video|audio|lyric|lyrics|hd|4k|remaster|visualizer).*?[)\]]/gi, "")
+    .replace(/\s*[-–|]?\s*(official\s+(music\s+)?(video|audio)|video oficial|audio oficial|lyric video)\s*$/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export function splitCredit(title: string, author: string): { title: string; artist: string } {
+  let artist = author
+    .replace(/\s*-\s*Topic$/i, "")
+    .replace(/VEVO$/i, "")
+    .replace(/\s+Official$/i, "")
+    .trim();
+  let name = cleanTitle(title);
+  const parts = name.split(/\s+[-–—]\s+/);
+  if (parts.length >= 2) {
+    const left = parts[0]?.trim() ?? "";
+    const right = parts.slice(1).join(" - ").trim();
+    const loose = artist.toLowerCase();
+    const head = left.toLowerCase();
+    if (head && loose && (loose.includes(head.slice(0, 8)) || head.includes(loose.slice(0, 8)))) {
+      artist = left;
+      name = right;
+    }
+  }
+  return {
+    title: name || title,
+    artist: artist || "YouTube",
+  };
+}
+
+export function parseDurationText(raw: string): number {
+  const cleaned = raw.trim();
+  if (!/^\d+(?::\d{2}){1,2}$/.test(cleaned)) return 0;
+  const parts = cleaned.split(":").map((part) => Number(part));
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 2) return (parts[0] ?? 0) * 60 + (parts[1] ?? 0);
+  if (parts.length === 3) return (parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0);
+  return 0;
+}
+
+export function upgradeYtMusicThumb(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  if (url.includes("googleusercontent.com") && /=w\d+-h\d+/.test(url)) {
+    return url.replace(/=w\d+-h\d+[^&\s]*/, "=w544-h544-l90-rj");
+  }
+  return url;
+}
+
+export function takeUniqueTracks(tracks: Track[], limit = 24): Track[] {
+  const seen = new Set<string>();
+  const next: Track[] = [];
+  for (const item of tracks) {
+    if (!item.id || seen.has(item.id)) continue;
+    if (item.duration > 0 && (item.duration < 30 || item.duration > 900)) continue;
+    if (/#shorts/i.test(item.title)) continue;
+    seen.add(item.id);
+    next.push(item);
+    if (next.length >= limit) break;
+  }
+  return next;
+}
+
+type RunNode = { text?: unknown };
+
+function readRunText(node: unknown): string {
+  if (!node || typeof node !== "object") return "";
+  const text = (node as RunNode).text;
+  return typeof text === "string" ? text : "";
+}
+
+function readRunsText(runs: unknown): string {
+  if (!Array.isArray(runs)) return "";
+  return runs.map(readRunText).join("");
+}
+
+function extractYtMusicArtistAndDuration(runs: unknown): { artist: string; duration: number } {
+  if (!Array.isArray(runs)) return { artist: "YouTube Music", duration: 0 };
+  const tokens = runs
+    .map((node) => readRunText(node).trim())
+    .filter((token) => token.length > 0 && token !== "•" && token !== "·");
+
+  let duration = 0;
+  const filtered: string[] = [];
+  for (const token of tokens) {
+    const parsedDur = parseDurationText(token);
+    if (parsedDur > 0 && duration === 0) {
+      duration = parsedDur;
+      continue;
+    }
+    if (/^(canción|song|video|vídeo|ep|álbum|album|single|sencillo)$/i.test(token)) continue;
+    if (/^\d+(?:[.,]\d+)?\s*[kmb]?\s*(reproducciones|vistas|plays|views)/i.test(token)) continue;
+    filtered.push(token);
+  }
+  return {
+    artist: filtered[0] || "YouTube Music",
+    duration,
+  };
+}
+
+export function parseYouTubeMusicSearch(payload: unknown): Track[] {
+  const root = payload as {
+    contents?: {
+      tabbedSearchResultsRenderer?: {
+        tabs?: Array<{
+          tabRenderer?: {
+            content?: {
+              sectionListRenderer?: {
+                contents?: Array<{
+                  musicCardShelfRenderer?: Record<string, unknown>;
+                  musicShelfRenderer?: { contents?: Array<{ musicResponsiveListItemRenderer?: Record<string, unknown> }> };
+                }>;
+              };
+            };
+          };
+        }>;
+      };
+    };
+  };
+
+  const tabs = root?.contents?.tabbedSearchResultsRenderer?.tabs ?? [];
+  const sections = tabs[0]?.tabRenderer?.content?.sectionListRenderer?.contents ?? [];
+  const tracks: Track[] = [];
+
+  for (const section of sections) {
+    const card = section?.musicCardShelfRenderer as
+      | {
+          title?: { runs?: Array<{ text?: string; navigationEndpoint?: { watchEndpoint?: { videoId?: string } } }> };
+          subtitle?: { runs?: unknown };
+          thumbnail?: { musicThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string }> } } };
+          buttons?: Array<{ buttonRenderer?: { command?: { watchEndpoint?: { videoId?: string } } } }>;
+        }
+      | undefined;
+
+    if (card) {
+      const title = readRunsText(card.title?.runs).trim();
+      const videoId =
+        card.title?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId ??
+        card.buttons?.[0]?.buttonRenderer?.command?.watchEndpoint?.videoId;
+      if (videoId && title) {
+        const meta = extractYtMusicArtistAndDuration(card.subtitle?.runs);
+        const thumbs = card.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ?? [];
+        const artworkUrl = upgradeYtMusicThumb(thumbs[thumbs.length - 1]?.url);
+        tracks.push({
+          id: videoId,
+          title,
+          artist: meta.artist,
+          duration: meta.duration,
+          engine: "youtube",
+          artworkUrl,
+        });
+      }
+    }
+
+    const items = section?.musicShelfRenderer?.contents ?? [];
+    for (const row of items) {
+      const mrl = row?.musicResponsiveListItemRenderer as
+        | {
+            playlistItemData?: { videoId?: string };
+            overlay?: {
+              musicItemThumbnailOverlayRenderer?: {
+                content?: {
+                  musicPlayButtonRenderer?: {
+                    playNavigationEndpoint?: { watchEndpoint?: { videoId?: string } };
+                  };
+                };
+              };
+            };
+            flexColumns?: Array<{
+              musicResponsiveListItemFlexColumnRenderer?: {
+                text?: {
+                  runs?: Array<{ text?: string; navigationEndpoint?: { watchEndpoint?: { videoId?: string } } }>;
+                };
+              };
+            }>;
+            thumbnail?: { musicThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string }> } } };
+          }
+        | undefined;
+      if (!mrl) continue;
+
+      const col0Runs = mrl.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs;
+      const col1Runs = mrl.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs;
+      const videoId =
+        mrl.playlistItemData?.videoId ??
+        mrl.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId ??
+        col0Runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId;
+      const title = readRunsText(col0Runs).trim();
+      if (!videoId || !title) continue;
+
+      const meta = extractYtMusicArtistAndDuration(col1Runs);
+      const thumbs = mrl.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ?? [];
+      const artworkUrl = upgradeYtMusicThumb(thumbs[thumbs.length - 1]?.url);
+
+      tracks.push({
+        id: videoId,
+        title,
+        artist: meta.artist,
+        duration: meta.duration,
+        engine: "youtube",
+        artworkUrl,
+      });
+    }
+  }
+
+  return takeUniqueTracks(tracks, 24);
+}
+
+export function parseYouTubeHtmlSearch(html: string): Track[] {
+  const match = html.match(/var ytInitialData = (\{[\s\S]*?\});<\/script>/);
+  if (!match?.[1]) return [];
+  let data: unknown;
+  try {
+    data = JSON.parse(match[1]);
+  } catch {
+    return [];
+  }
+
+  const root = data as {
+    contents?: {
+      twoColumnSearchResultsRenderer?: {
+        primaryContents?: {
+          sectionListRenderer?: {
+            contents?: Array<{
+              itemSectionRenderer?: {
+                contents?: Array<{ videoRenderer?: Record<string, unknown> }>;
+              };
+            }>;
+          };
+        };
+      };
+    };
+  };
+
+  const sections = root?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents ?? [];
+  const tracks: Track[] = [];
+  for (const section of sections) {
+    for (const entry of section?.itemSectionRenderer?.contents ?? []) {
+      const video = entry?.videoRenderer as
+        | {
+            videoId?: string;
+            title?: { runs?: unknown; simpleText?: string };
+            ownerText?: { runs?: unknown };
+            longBylineText?: { runs?: unknown };
+            lengthText?: { simpleText?: string };
+            badges?: Array<{ metadataBadgeRenderer?: { style?: string; label?: string } }>;
+          }
+        | undefined;
+      if (!video?.videoId) continue;
+      const isLive = video.badges?.some((b) => b.metadataBadgeRenderer?.style === "BADGE_STYLE_TYPE_LIVE_NOW");
+      if (isLive) continue;
+
+      const rawTitle = (readRunsText(video.title?.runs) || video.title?.simpleText || "").trim();
+      if (!rawTitle) continue;
+      const author = (readRunsText(video.ownerText?.runs) || readRunsText(video.longBylineText?.runs) || "YouTube").trim();
+      const duration = parseDurationText(video.lengthText?.simpleText ?? "");
+      if (duration === 0) continue; // skip live streams / premieres with no duration
+      const credit = splitCredit(rawTitle, author);
+      tracks.push({
+        id: video.videoId,
+        title: credit.title,
+        artist: credit.artist,
+        duration,
+        engine: "youtube",
+      });
+    }
+  }
+
+  return takeUniqueTracks(tracks, 24);
+}
+
+export function parseSpotifyUrl(rawUrl: string): ParsedSpotifyRef | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (SPOTIFY_SHORTLINK_RE.test(trimmed)) {
+    return { kind: "shortlink", url: trimmed };
+  }
+  const match = trimmed.match(SPOTIFY_RESOURCE_RE);
+  if (!match) return null;
+  const kind = (match[1] ?? match[2]) as "playlist" | "album" | "track" | undefined;
+  const id = match[3];
+  if (!kind || !id) return null;
+  return { kind, id };
+}
+
+export function parseSpotifyEmbed(
+  payload: unknown,
+  kind: "playlist" | "album" | "track",
+): { name: string; tracks: SpotifyTrackInput[]; accessToken: string | null; hasMore: boolean } {
+  const root = payload as {
+    props?: {
+      pageProps?: {
+        state?: {
+          data?: {
+            entity?: {
+              name?: unknown;
+              title?: unknown;
+              subtitle?: unknown;
+              artists?: Array<{ name?: unknown }>;
+              duration?: unknown;
+              trackList?: unknown;
+            };
+          };
+          settings?: {
+            session?: {
+              accessToken?: unknown;
+            };
+          };
+        };
+      };
+    };
+  };
+
+  const entity = root?.props?.pageProps?.state?.data?.entity;
+  const accessTokenRaw = root?.props?.pageProps?.state?.settings?.session?.accessToken;
+  const accessToken = typeof accessTokenRaw === "string" && accessTokenRaw.trim() ? accessTokenRaw.trim() : null;
+
+  if (!entity) {
+    throw new Error("No se pudo leer ese enlace. Si la playlist es privada, hazla pública en Spotify.");
+  }
+
+  const rawName = typeof entity.name === "string" && entity.name.trim() ? entity.name : entity.title;
+  const name = (typeof rawName === "string" && rawName.trim() ? rawName : "Playlist de Spotify").trim().slice(0, 60);
+
+  if (kind === "track") {
+    const artistFromList = Array.isArray(entity.artists)
+      ? entity.artists
+          .map((a) => (typeof a?.name === "string" ? a.name.trim() : ""))
+          .filter(Boolean)
+          .join(", ")
+      : "";
+    const artistFromSub = typeof entity.subtitle === "string" ? entity.subtitle.replace(/\u00a0/g, " ").trim() : "";
+    const artist = artistFromList || artistFromSub;
+    const durationSec = typeof entity.duration === "number" ? Math.round(entity.duration / 1000) : undefined;
+    if (!name) throw new Error("No se pudo leer esa canción de Spotify.");
+    return {
+      name,
+      tracks: [{ title: name, artist, durationSec }],
+      accessToken,
+      hasMore: false,
+    };
+  }
+
+  if (!Array.isArray(entity.trackList)) {
+    throw new Error("No se pudo leer esa playlist. Si es privada, hazla pública en Spotify.");
+  }
+
+  const tracks: SpotifyTrackInput[] = [];
+  for (const row of entity.trackList) {
+    if (!row || typeof row !== "object") continue;
+    const item = row as { title?: unknown; subtitle?: unknown; duration?: unknown };
+    if (typeof item.title !== "string" || !item.title.trim()) continue;
+    const artist =
+      typeof item.subtitle === "string" ? (item.subtitle.replace(/\u00a0/g, " ").split(",")[0]?.trim() ?? "") : "";
+    const durationSec = typeof item.duration === "number" ? Math.round(item.duration / 1000) : undefined;
+    tracks.push({ title: item.title.trim(), artist, durationSec });
+  }
+
+  if (!tracks.length) throw new Error("Esa lista no tiene canciones visibles.");
+
+  return {
+    name,
+    tracks,
+    accessToken,
+    hasMore: kind === "playlist" && tracks.length >= 100 && Boolean(accessToken),
+  };
+}
+
+export function parseSpotifyPathfinderPage(payload: unknown): {
+  tracks: SpotifyTrackInput[];
+  totalCount: number;
+} {
+  const root = payload as {
+    data?: {
+      playlistV2?: {
+        content?: {
+          totalCount?: unknown;
+          items?: Array<{
+            itemV2?: {
+              data?: {
+                __typename?: unknown;
+                name?: unknown;
+                trackDuration?: { totalMilliseconds?: unknown };
+                artists?: { items?: Array<{ profile?: { name?: unknown } }> };
+                albumOfTrack?: { artists?: { items?: Array<{ profile?: { name?: unknown } }> } };
+              };
+            };
+          }>;
+        };
+      };
+    };
+  };
+
+  const content = root?.data?.playlistV2?.content;
+  const totalCount = typeof content?.totalCount === "number" ? content.totalCount : 0;
+  const items = Array.isArray(content?.items) ? content.items : [];
+  const tracks: SpotifyTrackInput[] = [];
+
+  for (const row of items) {
+    const data = row?.itemV2?.data;
+    if (!data || typeof data.name !== "string" || !data.name.trim()) continue;
+    const artistNodes = data.artists?.items ?? data.albumOfTrack?.artists?.items ?? [];
+    const artist =
+      artistNodes
+        .map((a) => (typeof a?.profile?.name === "string" ? a.profile.name.trim() : ""))
+        .find((value) => value.length > 0) ?? "";
+    const ms = data.trackDuration?.totalMilliseconds;
+    const durationSec = typeof ms === "number" ? Math.round(ms / 1000) : undefined;
+    tracks.push({
+      title: data.name.trim(),
+      artist,
+      durationSec,
+    });
+  }
+
+  return { tracks, totalCount };
+}
+
+function fold(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function pickBestMatch(target: SpotifyTrackInput, candidates: Track[]): Track | null {
+  if (!candidates.length) return null;
+  const wantedTitle = fold(target.title);
+  const wantedArtist = fold(target.artist);
+  const avoidVariants = !/(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|remix|live)/i.test(target.title);
+
+  let best: Track | null = null;
+  let bestScore = -Infinity;
+
+  for (const candidate of candidates) {
+    const candTitle = fold(candidate.title);
+    const candArtist = fold(candidate.artist);
+    let score = 0;
+
+    if (candTitle === wantedTitle) score += 50;
+    else if (candTitle.includes(wantedTitle) || wantedTitle.includes(candTitle)) score += 30;
+    else {
+      const words = wantedTitle.split(" ").filter((w) => w.length > 2);
+      const hits = words.filter((w) => candTitle.includes(w)).length;
+      score += hits * 8;
+    }
+
+    if (wantedArtist && (candArtist.includes(wantedArtist) || wantedArtist.includes(candArtist))) {
+      score += 35;
+    } else if (wantedArtist) {
+      const artistWords = wantedArtist.split(" ").filter((w) => w.length > 2);
+      if (artistWords.some((w) => candArtist.includes(w) || candTitle.includes(w))) score += 18;
+    }
+
+    if (target.durationSec && candidate.duration > 0) {
+      const diff = Math.abs(target.durationSec - candidate.duration);
+      if (diff <= 5) score += 20;
+      else if (diff <= 15) score += 10;
+      else if (diff > 60) score -= 20;
+    }
+
+    if (avoidVariants && /(karaoke|instrumental|cover|slowed|reverb|8d audio|nightcore|sped up)/i.test(candidate.title)) {
+      score -= 40;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+
+  return best ?? candidates[0] ?? null;
+}

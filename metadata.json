@@ -1,0 +1,6 @@
+{
+  "name": "BY MONTA",
+  "description": "Tu música, a tu manera. Reproductor PWA con audio en segundo plano y controles en la pantalla de bloqueo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
