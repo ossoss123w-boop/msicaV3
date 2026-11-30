@@ -13,7 +13,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { BRAND } from "@/lib/brand";
-import { artwork, formatTime } from "@/lib/media";
+import { artwork, formatTime, onArtworkError } from "@/lib/media";
 import {
   cycleRepeat,
   next,
@@ -45,7 +45,7 @@ export function PlayerBar() {
     <footer className="player-bar glass">
       <div className="player-grid">
         <div className="player-meta">
-          {track ? <img src={artwork(track)} alt="" /> : <span className="cover-fallback" />}
+          {track ? <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} /> : <span className="cover-fallback" />}
           <div className="player-copy">
             <strong>{track ? track.title : "Elige una canción"}</strong>
             <span>
@@ -239,7 +239,7 @@ function SaveButton() {
               onChange={(event) => setName(event.target.value)}
               placeholder="Nueva playlist"
               aria-label="Nueva playlist"
-              maxLength={40}
+              maxLength={60}
             />
           </form>
         </div>

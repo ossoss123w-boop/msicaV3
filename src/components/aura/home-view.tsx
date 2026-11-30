@@ -3,7 +3,7 @@ import { AudioLines, Play, Upload } from "lucide-react";
 import { fetchAudiusTrending } from "@/lib/api";
 import { PLAYLISTS, tracksFrom } from "@/lib/catalog";
 import { saveLocalAudioFiles } from "@/lib/local-library";
-import { artwork } from "@/lib/media";
+import { artwork, onArtworkError } from "@/lib/media";
 import { playTrack, startDj } from "@/lib/playback";
 import { usePrefs } from "@/lib/prefs";
 import type { Track } from "@/lib/types";
@@ -155,7 +155,7 @@ export function HomeView() {
                   if (first) void playTrack(first, tracks);
                 }}
               >
-                {cover ? <img src={artwork(cover)} alt="" /> : null}
+                {cover ? <img src={artwork(cover)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} /> : null}
                 <span>
                   {(() => {
                     const label = playlist.name.replace(/^Aura\s+/i, "");

@@ -54,6 +54,7 @@ export function preloadApi() {
     const script = document.createElement("script");
     script.src = "https://www.youtube.com/iframe_api";
     script.async = true;
+    script.setAttribute("data-cfasync", "false");
     script.onerror = () => {
       apiPromise = null;
       reject(new Error("yt-script"));
@@ -104,8 +105,11 @@ export function ensurePlayer() {
                 window.clearTimeout(timeout);
                 player = event.target;
                 const iframe = host.querySelector("iframe");
-                if (iframe && !iframe.getAttribute("allow")?.includes("autoplay")) {
-                  iframe.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture");
+                if (iframe) {
+                  if (!iframe.getAttribute("allow")?.includes("autoplay")) {
+                    iframe.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture");
+                  }
+                  iframe.referrerPolicy = "strict-origin-when-cross-origin";
                 }
                 const { volume, muted } = usePrefs.getState();
                 applyVolume(muted ? 0 : volume);

@@ -1,3 +1,4 @@
+import { searchTracksApi } from "./api";
 import { BRAND } from "./brand";
 import { CATALOG_BY_ID, TRACKS } from "./catalog";
 import { getLocalAudioUrl } from "./local-library";
@@ -45,6 +46,8 @@ let userPaused = false;
 let bgResumeAttempts = 0;
 let bgResumeTimers: number[] = [];
 let activeEngine: "native" | "youtube" = "native";
+const unembeddableIds = new Set<string>();
+const recoveryCounts = new Map<string, number>();
 
 function currentTrack() {
   const { queue, index } = usePlayer.getState();
@@ -581,13 +584,43 @@ setPlayerHooks({
   },
   onError: (code) => {
     if (activeEngine !== "youtube") return;
+    const track = currentTrack();
+    if (track && (code === 101 || code === 150 || code === 153)) {
+      unembeddableIds.add(track.id);
+      const slotKey = `${track.title.toLowerCase()}::${track.artist.toLowerCase()}`;
+      const attempts = recoveryCounts.get(slotKey) ?? 0;
+      if (attempts < 3) {
+        recoveryCounts.set(slotKey, attempts + 1);
+        const q = attempts === 0 ? `${track.title} ${track.artist} lyrics` : `${track.title} ${track.artist} audio`;
+        void searchTracksApi(q)
+          .then((res) => {
+            const alt = res.results.find((item) => !unembeddableIds.has(item.id));
+            if (!alt) throw new Error("no-alt");
+            const { queue, index, dj } = usePlayer.getState();
+            const nextQueue = [...queue];
+            nextQueue[index] = { ...alt, title: track.title, artist: track.artist };
+            void playTrack(nextQueue[index] as Track, nextQueue, { dj });
+          })
+          .catch(() => {
+            clearBgResumeTimers();
+            stopTicker();
+            stopBgKeepalive();
+            usePlayer.setState({
+              playing: false,
+              error: "Este vídeo no permite reproducirse embebido. Prueba otro resultado.",
+            });
+            syncSession(currentTrack(), false);
+          });
+        return;
+      }
+    }
     clearBgResumeTimers();
     stopTicker();
     stopBgKeepalive();
     usePlayer.setState({
       playing: false,
       error:
-        code === 101 || code === 150
+        code === 101 || code === 150 || code === 153
           ? "Este vídeo no permite reproducirse embebido. Prueba otro resultado."
           : "No se pudo reproducir esta pista.",
     });

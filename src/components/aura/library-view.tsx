@@ -3,7 +3,7 @@ import { ArrowLeft, AudioLines, Disc3, Heart, History, ListMusic, Trash2, Upload
 import { searchTracksApi } from "@/lib/api";
 import { searchCatalog, tracksFrom } from "@/lib/catalog";
 import { deleteLocalAudioBlob, saveLocalAudioFiles } from "@/lib/local-library";
-import { artwork, formatTime } from "@/lib/media";
+import { artwork, formatTime, onArtworkError } from "@/lib/media";
 import { playTrack } from "@/lib/playback";
 import { isNativeAudioTrack } from "@/lib/playback-logic";
 import { usePlayer } from "@/lib/player";
@@ -28,7 +28,7 @@ function TrackRows({
           <li key={track.id}>
             <div className="track-line glass">
               <button type="button" className="result-row bare" onClick={() => void playTrack(track, tracks)}>
-                <img src={artwork(track)} alt="" />
+                <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
                 <span>
                   <span className="result-title clamp-2">{track.title}</span>
                   <span className="result-artist">
@@ -131,7 +131,7 @@ export function PlaylistsView() {
               }}
             >
               {cover ? (
-                <img className="tile-cover" src={artwork(cover)} alt="" />
+                <img className="tile-cover" src={artwork(cover)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
               ) : (
                 <span className="tile-mark">{playlist.name.slice(0, 1)}</span>
               )}
@@ -248,7 +248,7 @@ export function PlaylistDetail() {
               <li key={track.id}>
                 <div className="track-line glass">
                   <button type="button" className="result-row bare" onClick={() => void playTrack(track, results)}>
-                    <img src={artwork(track)} alt="" />
+                    <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
                     <span>
                       <span className="result-title clamp-2">{track.title}</span>
                       <span className="result-artist">{track.artist}</span>

@@ -92,7 +92,6 @@ test("parseYouTubeMusicSearch extracts songs with title, artist, duration, and a
     artist: "Bad Bunny",
     duration: 244,
     engine: "youtube",
-    artworkUrl: "https://yt3.googleusercontent.com/xyz=w544-h544-l90-rj",
   });
 });
 

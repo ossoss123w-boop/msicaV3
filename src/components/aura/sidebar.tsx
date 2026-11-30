@@ -1,7 +1,7 @@
 import { AudioLines, Disc3, Heart, History, House, Library, ListMusic, Play } from "lucide-react";
 import { BRAND } from "@/lib/brand";
 import { tracksFrom } from "@/lib/catalog";
-import { artwork } from "@/lib/media";
+import { artwork, onArtworkError } from "@/lib/media";
 import { playTrack } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
@@ -76,7 +76,7 @@ export function Sidebar() {
           return (
             <div key={playlist.id} className={active ? "plist is-active" : "plist"}>
               {firstTrack ? (
-                <img className="plist-art" src={artwork(firstTrack)} alt="" />
+                <img className="plist-art" src={artwork(firstTrack)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
               ) : (
                 <span className="plist-art">{playlist.name.slice(0, 1)}</span>
               )}

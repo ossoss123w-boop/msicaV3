@@ -157,15 +157,12 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
         card.buttons?.[0]?.buttonRenderer?.command?.watchEndpoint?.videoId;
       if (videoId && title) {
         const meta = extractYtMusicArtistAndDuration(card.subtitle?.runs);
-        const thumbs = card.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ?? [];
-        const artworkUrl = upgradeYtMusicThumb(thumbs[thumbs.length - 1]?.url);
         tracks.push({
           id: videoId,
           title,
           artist: meta.artist,
           duration: meta.duration,
           engine: "youtube",
-          artworkUrl,
         });
       }
     }
@@ -191,7 +188,6 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
                 };
               };
             }>;
-            thumbnail?: { musicThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string }> } } };
           }
         | undefined;
       if (!mrl) continue;
@@ -206,8 +202,6 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
       if (!videoId || !title) continue;
 
       const meta = extractYtMusicArtistAndDuration(col1Runs);
-      const thumbs = mrl.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ?? [];
-      const artworkUrl = upgradeYtMusicThumb(thumbs[thumbs.length - 1]?.url);
 
       tracks.push({
         id: videoId,
@@ -215,7 +209,6 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
         artist: meta.artist,
         duration: meta.duration,
         engine: "youtube",
-        artworkUrl,
       });
     }
   }

@@ -1,5 +1,5 @@
 import { Pause, Play } from "lucide-react";
-import { artwork } from "@/lib/media";
+import { artwork, onArtworkError } from "@/lib/media";
 import { playTrack, togglePlay } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
 import type { Track } from "@/lib/types";
@@ -22,7 +22,7 @@ export function TrackCard({ track, queue }: { track: Track; queue: Track[] }) {
       }}
     >
       <span className="cover">
-        <img src={artwork(track)} alt="" draggable={false} />
+        <img src={artwork(track)} alt="" draggable={false} referrerPolicy="no-referrer" onError={onArtworkError} />
         {live ? (
           <span className="eq" aria-hidden="true">
             <i />

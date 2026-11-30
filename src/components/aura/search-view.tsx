@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { searchTracksApi } from "@/lib/api";
 import { searchCatalog } from "@/lib/catalog";
-import { artwork, formatTime } from "@/lib/media";
+import { artwork, formatTime, onArtworkError } from "@/lib/media";
 import { playTrack } from "@/lib/playback";
 import { isNativeAudioTrack } from "@/lib/playback-logic";
 import { usePlayer } from "@/lib/player";
@@ -84,7 +84,7 @@ export function SearchView() {
           return (
             <li key={track.id}>
               <button type="button" className="result-row glass" onClick={() => void playTrack(track, results)}>
-                <img src={artwork(track)} alt="" />
+                <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
                 <span>
                   <span className="result-title clamp-2">{track.title}</span>
                   <span className="result-artist">

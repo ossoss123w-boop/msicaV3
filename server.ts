@@ -8,6 +8,7 @@ const distDir = path.resolve(__dirname, "dist");
 const port = Number(process.env.PORT ?? 3000);
 
 const app = express();
+app.set("trust proxy", true);
 app.use("/api", createApiRouter());
 app.use(express.static(distDir));
 
