@@ -1,43 +1,7 @@
-import { searchCatalog } from "./catalog";
+import { searchCatalog, TRACKS } from "./catalog";
 import type { SearchResponse, Track } from "./types";
 
-const AUDIUS_DISCOVERY = "https://discoveryprovider.audius.co";
 const CORS_PIPED = ["https://api.piped.private.coffee"];
-
-function mapClientAudiusRows(rows: unknown): Track[] {
-  if (!Array.isArray(rows)) return [];
-  const tracks: Track[] = [];
-  for (const row of rows) {
-    if (!row || typeof row !== "object") continue;
-    const item = row as Record<string, unknown>;
-    const rawId = typeof item.id === "string" ? item.id.trim() : "";
-    const title = typeof item.title === "string" ? item.title.trim() : "";
-    if (!rawId || !title) continue;
-    const user = (item.user && typeof item.user === "object" ? item.user : {}) as Record<string, unknown>;
-    const artist =
-      typeof user.name === "string" && user.name.trim()
-        ? user.name.trim()
-        : typeof user.handle === "string"
-          ? user.handle.trim()
-          : "Audius";
-    const duration = typeof item.duration === "number" ? item.duration : 0;
-    const artwork = (item.artwork && typeof item.artwork === "object" ? item.artwork : {}) as Record<string, unknown>;
-    const artworkUrl =
-      (typeof artwork["480x480"] === "string" && artwork["480x480"]) ||
-      (typeof artwork["150x150"] === "string" && artwork["150x150"]) ||
-      undefined;
-    tracks.push({
-      id: `audius:${rawId}`,
-      title,
-      artist,
-      duration,
-      engine: "stream",
-      streamUrl: `${AUDIUS_DISCOVERY}/v1/tracks/${encodeURIComponent(rawId)}/stream?app_name=BY_MONTA`,
-      artworkUrl,
-    });
-  }
-  return tracks;
-}
 
 async function clientDirectSearchFallback(q: string, signal?: AbortSignal): Promise<SearchResponse> {
   const results: Track[] = [];
@@ -50,53 +14,36 @@ async function clientDirectSearchFallback(q: string, signal?: AbortSignal): Prom
     }
   };
 
-  await Promise.all([
-    (async () => {
-      for (const base of CORS_PIPED) {
-        try {
-          const r = await fetch(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, { signal });
-          if (!r.ok) continue;
-          const data = (await r.json()) as { items?: unknown };
-          const items = Array.isArray(data.items) ? data.items : [];
-          const mapped: Track[] = [];
-          for (const row of items) {
-            if (!row || typeof row !== "object") continue;
-            const item = row as Record<string, unknown>;
-            if (item.type !== "stream" || typeof item.url !== "string" || typeof item.title !== "string") continue;
-            const id = new URL(item.url, "https://piped.video").searchParams.get("v");
-            if (!id) continue;
-            mapped.push({
-              id,
-              title: item.title,
-              artist: typeof item.uploaderName === "string" ? item.uploaderName : "YouTube",
-              duration: typeof item.duration === "number" ? item.duration : 0,
-              engine: "youtube",
-            });
-          }
-          add(mapped);
-          if (mapped.length > 0) break;
-        } catch {
-          /* next */
-        }
+  for (const base of CORS_PIPED) {
+    try {
+      const r = await fetch(`${base}/search?q=${encodeURIComponent(q)}&filter=videos`, { signal });
+      if (!r.ok) continue;
+      const data = (await r.json()) as { items?: unknown };
+      const items = Array.isArray(data.items) ? data.items : [];
+      const mapped: Track[] = [];
+      for (const row of items) {
+        if (!row || typeof row !== "object") continue;
+        const item = row as Record<string, unknown>;
+        if (item.type !== "stream" || typeof item.url !== "string" || typeof item.title !== "string") continue;
+        const id = new URL(item.url, "https://piped.video").searchParams.get("v");
+        if (!id) continue;
+        mapped.push({
+          id,
+          title: item.title,
+          artist: typeof item.uploaderName === "string" ? item.uploaderName : "YouTube",
+          duration: typeof item.duration === "number" ? item.duration : 0,
+          engine: "youtube",
+        });
       }
-    })(),
-    (async () => {
-      try {
-        const r = await fetch(
-          `${AUDIUS_DISCOVERY}/v1/tracks/search?query=${encodeURIComponent(q)}&limit=6&app_name=BY_MONTA`,
-          { signal },
-        );
-        if (!r.ok) return;
-        const data = (await r.json()) as { data?: unknown };
-        add(mapClientAudiusRows(data.data));
-      } catch {
-        /* ignore */
-      }
-    })(),
-  ]);
+      add(mapped);
+      if (mapped.length > 0) break;
+    } catch {
+      /* next */
+    }
+  }
 
   if (results.length > 0) {
-    return { results: results.slice(0, 24), source: "mixed" };
+    return { results: results.slice(0, 24), source: "piped" };
   }
 
   const local = searchCatalog(q);
@@ -133,9 +80,9 @@ export async function searchTracksApi(q: string, signal?: AbortSignal): Promise<
   }
 }
 
-export async function fetchAudiusTrending(signal?: AbortSignal): Promise<Track[]> {
+export async function fetchDiscoverTracks(signal?: AbortSignal): Promise<Track[]> {
   try {
-    const response = await fetch("/api/audius/trending", { signal });
+    const response = await fetch("/api/discover", { signal });
     const contentType = response.headers.get("content-type") ?? "";
     if (response.ok && contentType.includes("json")) {
       const data = (await response.json()) as { tracks?: Track[] };
@@ -144,14 +91,36 @@ export async function fetchAudiusTrending(signal?: AbortSignal): Promise<Track[]
   } catch {
     if (signal?.aborted) return [];
   }
+  return TRACKS.slice(0, 18);
+}
 
+export type ResolvedStreamKind = "mp4" | "mp3" | "hls" | "stream";
+
+export type ResolvedStreamInfo = {
+  url: string;
+  kind: ResolvedStreamKind;
+  source?: string;
+};
+
+export async function resolveNativeStreamApi(
+  track: Track,
+  signal?: AbortSignal,
+): Promise<ResolvedStreamInfo | null> {
   try {
-    const direct = await fetch(`${AUDIUS_DISCOVERY}/v1/tracks/trending?limit=16&app_name=BY_MONTA`, { signal });
-    if (!direct.ok) return [];
-    const data = (await direct.json()) as { data?: unknown };
-    return mapClientAudiusRows(data.data);
+    const params = new URLSearchParams({
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      duration: String(Math.max(0, Math.round(track.duration || 0))),
+    });
+    const res = await fetch(`/api/stream/resolve?${params.toString()}`, { signal });
+    const ct = res.headers.get("content-type") ?? "";
+    if (!res.ok || !ct.includes("json")) return null;
+    const body = (await res.json()) as { url?: string | null; kind?: ResolvedStreamKind | null; source?: string };
+    if (!body?.url || !body?.kind) return null;
+    return { url: body.url, kind: body.kind, source: body.source };
   } catch {
-    return [];
+    return null;
   }
 }
 

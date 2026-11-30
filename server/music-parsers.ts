@@ -155,6 +155,8 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
       const videoId =
         card.title?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId ??
         card.buttons?.[0]?.buttonRenderer?.command?.watchEndpoint?.videoId;
+      const thumbList = card.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails;
+      const rawThumb = Array.isArray(thumbList) ? thumbList[thumbList.length - 1]?.url : undefined;
       if (videoId && title) {
         const meta = extractYtMusicArtistAndDuration(card.subtitle?.runs);
         tracks.push({
@@ -163,6 +165,7 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
           artist: meta.artist,
           duration: meta.duration,
           engine: "youtube",
+          ...(rawThumb ? { artworkUrl: upgradeYtMusicThumb(rawThumb) } : {}),
         });
       }
     }
@@ -172,6 +175,7 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
       const mrl = row?.musicResponsiveListItemRenderer as
         | {
             playlistItemData?: { videoId?: string };
+            thumbnail?: { musicThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string }> } } };
             overlay?: {
               musicItemThumbnailOverlayRenderer?: {
                 content?: {
@@ -202,6 +206,8 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
       if (!videoId || !title) continue;
 
       const meta = extractYtMusicArtistAndDuration(col1Runs);
+      const thumbList = mrl.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails;
+      const rawThumb = Array.isArray(thumbList) ? thumbList[thumbList.length - 1]?.url : undefined;
 
       tracks.push({
         id: videoId,
@@ -209,6 +215,7 @@ export function parseYouTubeMusicSearch(payload: unknown): Track[] {
         artist: meta.artist,
         duration: meta.duration,
         engine: "youtube",
+        ...(rawThumb ? { artworkUrl: upgradeYtMusicThumb(rawThumb) } : {}),
       });
     }
   }
@@ -426,8 +433,45 @@ export function parseSpotifyPathfinderPage(payload: unknown): {
   return { tracks, totalCount };
 }
 
-function fold(value: string): string {
-  return value
+const SMALL_CAPS_MAP: Record<string, string> = {
+  ᴀ: "a",
+  ʙ: "b",
+  ᴄ: "c",
+  ᴅ: "d",
+  ᴇ: "e",
+  ꜰ: "f",
+  ɢ: "g",
+  ʜ: "h",
+  ɪ: "i",
+  ᴊ: "j",
+  ᴋ: "k",
+  ʟ: "l",
+  ᴍ: "m",
+  ɴ: "n",
+  ᴏ: "o",
+  ᴘ: "p",
+  ǫ: "q",
+  ʀ: "r",
+  ꜱ: "s",
+  ᴛ: "t",
+  ᴜ: "u",
+  ᴠ: "v",
+  ᴡ: "w",
+  ʏ: "y",
+  ᴢ: "z",
+};
+
+const VARIANT_RE =
+  /\b(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|speed up|remix|live|edit|flip|mashup|bootleg|remake|intro|outro|bpm|acapella|extended|rework|8 bit|8bit|lofi|lo fi|type beat|snippet|teaser|adelanto|previo)\b/i;
+
+const QUERY_STOPWORDS = new Set(["ft", "feat", "featuring", "con", "by", "vs"]);
+const TITLE_NOISE_ALLOWED = new Set(["jr", "el", "la", "los", "las", "de", "del", "y", "a", "en", "the"]);
+const EMOJI_OR_SPAM_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]|\.(mp3|wav|m4a|flac)\b|@\w+|\bprod\.?\b/iu;
+
+export function foldText(value: string): string {
+  const mapped = Array.from(value, (ch) => SMALL_CAPS_MAP[ch] ?? ch).join("");
+  return mapped
+    .normalize("NFKC")
     .toLowerCase()
     .normalize("NFD")
     .replace(/\p{Diacritic}/gu, "")
@@ -436,46 +480,59 @@ function fold(value: string): string {
     .trim();
 }
 
+export function isUnwantedVariant(targetTitle: string, candidateTitle: string, candidateArtist = ""): boolean {
+  const foldedTarget = foldText(targetTitle);
+  if (VARIANT_RE.test(foldedTarget)) return false;
+  const foldedCand = foldText(candidateTitle);
+  const foldedArtist = foldText(candidateArtist);
+  if (VARIANT_RE.test(foldedCand) || VARIANT_RE.test(foldedArtist)) return true;
+  if (!/\bx\b/.test(foldedTarget) && /\bx\b/.test(foldedCand)) return true;
+  return false;
+}
+
+export function scoreTrackCandidate(target: SpotifyTrackInput, candidate: Track): number {
+  const wantedTitle = foldText(target.title);
+  const wantedArtist = foldText(target.artist);
+  const candTitle = foldText(candidate.title);
+  const candArtist = foldText(candidate.artist);
+  let score = 0;
+
+  if (candTitle === wantedTitle) score += 55;
+  else if (candTitle.includes(wantedTitle) || wantedTitle.includes(candTitle)) score += 32;
+  else {
+    const words = wantedTitle.split(" ").filter((w) => w.length > 2);
+    const hits = words.filter((w) => candTitle.includes(w)).length;
+    score += hits * 8;
+  }
+
+  if (wantedArtist && (candArtist.includes(wantedArtist) || wantedArtist.includes(candArtist) || candTitle.includes(wantedArtist))) {
+    score += 35;
+  } else if (wantedArtist) {
+    const artistWords = wantedArtist.split(" ").filter((w) => w.length > 2);
+    if (artistWords.some((w) => candArtist.includes(w) || candTitle.includes(w))) score += 18;
+  }
+
+  if (target.durationSec && candidate.duration > 0) {
+    const diff = Math.abs(target.durationSec - candidate.duration);
+    if (diff <= 5) score += 28;
+    else if (diff <= 15) score += 15;
+    else if (diff > 45) score -= 40;
+  }
+
+  if (isUnwantedVariant(target.title, candidate.title, candidate.artist)) {
+    score -= 60;
+  }
+
+  return score;
+}
+
 export function pickBestMatch(target: SpotifyTrackInput, candidates: Track[]): Track | null {
   if (!candidates.length) return null;
-  const wantedTitle = fold(target.title);
-  const wantedArtist = fold(target.artist);
-  const avoidVariants = !/(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|remix|live)/i.test(target.title);
-
   let best: Track | null = null;
   let bestScore = -Infinity;
 
   for (const candidate of candidates) {
-    const candTitle = fold(candidate.title);
-    const candArtist = fold(candidate.artist);
-    let score = 0;
-
-    if (candTitle === wantedTitle) score += 50;
-    else if (candTitle.includes(wantedTitle) || wantedTitle.includes(candTitle)) score += 30;
-    else {
-      const words = wantedTitle.split(" ").filter((w) => w.length > 2);
-      const hits = words.filter((w) => candTitle.includes(w)).length;
-      score += hits * 8;
-    }
-
-    if (wantedArtist && (candArtist.includes(wantedArtist) || wantedArtist.includes(candArtist))) {
-      score += 35;
-    } else if (wantedArtist) {
-      const artistWords = wantedArtist.split(" ").filter((w) => w.length > 2);
-      if (artistWords.some((w) => candArtist.includes(w) || candTitle.includes(w))) score += 18;
-    }
-
-    if (target.durationSec && candidate.duration > 0) {
-      const diff = Math.abs(target.durationSec - candidate.duration);
-      if (diff <= 5) score += 20;
-      else if (diff <= 15) score += 10;
-      else if (diff > 60) score -= 20;
-    }
-
-    if (avoidVariants && /(karaoke|instrumental|cover|slowed|reverb|8d audio|nightcore|sped up)/i.test(candidate.title)) {
-      score -= 40;
-    }
-
+    const score = scoreTrackCandidate(target, candidate);
     if (score > bestScore) {
       bestScore = score;
       best = candidate;
@@ -484,3 +541,159 @@ export function pickBestMatch(target: SpotifyTrackInput, candidates: Track[]): T
 
   return best ?? candidates[0] ?? null;
 }
+
+export type SearchPoolSource = "ytMusic" | "ytHtml" | "sc";
+
+function tokenizeSearchQuery(query: string): string[] {
+  const all = foldText(query).split(" ").filter(Boolean);
+  const meaningful = all.filter((token) => !QUERY_STOPWORDS.has(token) && token.length >= 2);
+  if (meaningful.length > 0) return Array.from(new Set(meaningful));
+  return Array.from(new Set(all));
+}
+
+export function scoreSearchCandidate(
+  query: string,
+  track: Track,
+  source: SearchPoolSource,
+  posInSource: number,
+): number {
+  const tokens = tokenizeSearchQuery(query);
+  if (tokens.length === 0) return 0;
+
+  const foldedQuery = foldText(query);
+  const titleFold = foldText(track.title);
+  const artistFold = foldText(track.artist);
+  const combinedFold = `${titleFold} ${artistFold}`.trim();
+
+  const titleWords = titleFold.split(" ").filter(Boolean);
+  const artistWords = artistFold.split(" ").filter(Boolean);
+  const titleWordSet = new Set(titleWords);
+  const combinedWordSet = new Set([...titleWords, ...artistWords]);
+  const combinedWordList = Array.from(combinedWordSet);
+  const tokenSet = new Set(tokens);
+  const artistWordSet = new Set(artistWords);
+
+  let tokenMatchSum = 0;
+  let exactWordHits = 0;
+  let titleWordHits = 0;
+
+  for (const token of tokens) {
+    if (titleWordSet.has(token)) {
+      titleWordHits += 1;
+    } else if (token.length >= 3 && titleWords.some((w) => w.startsWith(token) || token.startsWith(w))) {
+      titleWordHits += 0.75;
+    }
+
+    if (combinedWordSet.has(token)) {
+      exactWordHits += 1;
+      tokenMatchSum += 1;
+    } else if (
+      combinedFold.includes(token) ||
+      (token.length >= 3 && combinedWordList.some((w) => w.startsWith(token) || token.startsWith(w)))
+    ) {
+      tokenMatchSum += 0.75;
+    }
+  }
+
+  const coverage = tokenMatchSum / tokens.length;
+  let score = 0;
+
+  if (coverage >= 0.99) {
+    score += 260;
+    if (exactWordHits === tokens.length) score += 40;
+  } else if (coverage > 0) {
+    score += Math.round(coverage * 110);
+  } else {
+    score -= 120;
+  }
+
+  // When query has multiple tokens and none match the title while coverage < 1 (e.g. "beny fotos" vs "Mafioso - Beny Jr"),
+  // strongly demote artist-only partial matches so real song matches always stay on top.
+  if (tokens.length >= 2 && coverage < 0.99 && titleWordHits === 0) {
+    score -= 90;
+  }
+
+  // Exact or near-exact title / artist alignment
+  if (
+    titleFold === foldedQuery ||
+    combinedFold === foldedQuery ||
+    `${artistFold} ${titleFold}`.trim() === foldedQuery
+  ) {
+    score += 85;
+  } else if (artistFold === foldedQuery) {
+    score += source === "ytMusic" ? 65 : 30;
+  }
+
+  if (titleWordHits > 0) {
+    const extraTitleWords = titleWords.filter(
+      (w) => !tokenSet.has(w) && !artistWordSet.has(w) && !TITLE_NOISE_ALLOWED.has(w),
+    );
+    if (extraTitleWords.length === 0) {
+      score += 75;
+    } else {
+      score += Math.max(8, 46 - extraTitleWords.length * 10);
+    }
+  }
+
+  // Source quality & ordering tie-breaker within equivalent relevance tiers
+  if (source === "ytMusic") {
+    score += 32 + Math.max(0, 18 - posInSource);
+  } else if (source === "ytHtml") {
+    score += 18 + Math.max(0, 14 - posInSource * 1.5);
+  } else {
+    score += 16 + Math.max(0, 10 - posInSource);
+  }
+
+  if (isUnwantedVariant(query, track.title, track.artist)) {
+    score -= 115;
+  }
+
+  if (EMOJI_OR_SPAM_RE.test(track.title)) {
+    score -= 35;
+  }
+
+  if (track.duration > 0 && track.duration < 50) {
+    score -= 45;
+  }
+
+  return score;
+}
+
+export function rankSearchResults(
+  query: string,
+  pools: {
+    ytMusic: Track[];
+    ytHtml: Track[];
+    sc: Track[];
+  },
+  limit = 24,
+): Track[] {
+  const seen = new Set<string>();
+  const scored: Array<{ track: Track; score: number; order: number }> = [];
+  let order = 0;
+
+  const pushPool = (list: Track[], source: SearchPoolSource) => {
+    for (let i = 0; i < list.length; i += 1) {
+      const track = list[i];
+      if (!track?.id || seen.has(track.id)) continue;
+      if (track.duration > 0 && (track.duration < 30 || track.duration > 900)) continue;
+      if (/#shorts/i.test(track.title)) continue;
+      seen.add(track.id);
+      scored.push({
+        track,
+        score: scoreSearchCandidate(query, track, source, i),
+        order: order++,
+      });
+    }
+  };
+
+  // Deduplicate ytMusic first so square album artwork & cleaner metadata win on matching IDs.
+  pushPool(pools.ytMusic, "ytMusic");
+  pushPool(pools.ytHtml, "ytHtml");
+  pushPool(pools.sc, "sc");
+
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  return scored.slice(0, limit).map((item) => item.track);
+}
+
+

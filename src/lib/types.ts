@@ -36,7 +36,7 @@ export type AppView =
   | "playlist"
   | "dj";
 
-export type SearchSource = "youtube_music" | "youtube" | "audius" | "invidious" | "piped" | "local" | "mixed";
+export type SearchSource = "youtube_music" | "youtube" | "soundcloud" | "audius" | "invidious" | "piped" | "local" | "mixed";
 
 export type SearchResponse = {
   results: Track[];

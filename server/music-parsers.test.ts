@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  foldText,
+  isUnwantedVariant,
   parseDurationText,
   parseSpotifyEmbed,
   parseSpotifyPathfinderPage,
@@ -8,6 +10,7 @@ import {
   parseYouTubeHtmlSearch,
   parseYouTubeMusicSearch,
   pickBestMatch,
+  rankSearchResults,
   upgradeYtMusicThumb,
 } from "./music-parsers";
 
@@ -92,6 +95,7 @@ test("parseYouTubeMusicSearch extracts songs with title, artist, duration, and a
     artist: "Bad Bunny",
     duration: 244,
     engine: "youtube",
+    artworkUrl: "https://yt3.googleusercontent.com/xyz=w544-h544-l90-rj",
   });
 });
 
@@ -232,3 +236,66 @@ test("pickBestMatch prefers original track over karaoke/slowed variants", () => 
   );
   assert.equal(best?.id, "o1");
 });
+
+test("foldText normalizes Unicode small-caps and catches stylized slowed/remix variants", () => {
+  assert.equal(foldText("ᴛɪᴛɪ ᴍᴇ ᴘʀᴇɢᴜɴᴛᴏ (ꜱʟᴏᴡᴇᴅ+ʀᴇᴠᴇʀʙ)"), "titi me pregunto slowed reverb");
+  assert.equal(isUnwantedVariant("Tití Me Preguntó", "ʙᴀᴅ ʙᴜɴɴʏ - ᴛɪᴛɪ ᴍᴇ ᴘʀᴇɢᴜɴᴛᴏ (ꜱʟᴏᴡᴇᴅ+ʀᴇᴠᴇʀʙ)"), true);
+  assert.equal(isUnwantedVariant("Fotos", "Beny Jr - Fotos"), false);
+});
+
+test("rankSearchResults puts exact song matches at top ahead of partial artist matches and noisy variants", () => {
+  const ranked = rankSearchResults("beny fotos", {
+    ytMusic: [
+      { id: "ym1", title: "BbY WOW", artist: "KAROL G", duration: 226, engine: "youtube" },
+      { id: "ym2", title: "Aruba Bay", artist: "Beny Jr", duration: 163, engine: "youtube" },
+      { id: "ym3", title: "PARA MI (con Beny Jr)", artist: "ElGrandeToto", duration: 205, engine: "youtube" },
+    ],
+    ytHtml: [
+      { id: "yh_noise", title: "Beny JR 🔞fotos en el metro....🥊", artist: "Last chance", duration: 172, engine: "youtube" },
+      { id: "yh_speed", title: "FOTOS - BENY JR [ SPEED UP ]", artist: "LONELY", duration: 180, engine: "youtube" },
+      { id: "yh_exact", title: "Fotos - Beny Jr", artist: "IngenieríaVital", duration: 178, engine: "youtube" },
+    ],
+    sc: [
+      { id: "sc_mp3", title: "Beny Jr - Fotos.mp3", artist: "angelmerino", duration: 177, engine: "stream" },
+      { id: "sc_exact", title: "Beny Jr  Fotos", artist: "000000000", duration: 177, engine: "stream" },
+    ],
+  });
+
+  assert.equal(ranked[0]?.id, "yh_exact");
+  assert.equal(ranked[1]?.id, "sc_exact");
+  assert.ok(ranked.findIndex((t) => t.id === "yh_exact") < ranked.findIndex((t) => t.id === "yh_noise"));
+  assert.ok(ranked.findIndex((t) => t.id === "sc_exact") < ranked.findIndex((t) => t.id === "yh_speed"));
+  assert.ok(ranked.findIndex((t) => t.id === "sc_exact") < ranked.findIndex((t) => t.id === "ym2"));
+});
+
+test("rankSearchResults keeps official YouTube Music hits first for song+artist and artist-only queries", () => {
+  const songQuery = rankSearchResults("columbia quevedo", {
+    ytMusic: [
+      { id: "ym_wanda", title: "WANDA", artist: "Quevedo", duration: 161, engine: "youtube" },
+      { id: "ym_col", title: "Columbia", artist: "Quevedo", duration: 186, engine: "youtube" },
+      { id: "ym_slow", title: "Columbia (Slowed & Reverb)", artist: "GALEX", duration: 219, engine: "youtube" },
+    ],
+    ytHtml: [
+      { id: "ym_col", title: "Columbia", artist: "Quevedo", duration: 186, engine: "youtube" },
+      { id: "yh_vid", title: "Columbia (Video Oficial)", artist: "Quevedo", duration: 186, engine: "youtube" },
+    ],
+    sc: [],
+  });
+  assert.equal(songQuery[0]?.id, "ym_col");
+  assert.equal(songQuery.filter((t) => t.id === "ym_col").length, 1);
+
+  const artistQuery = rankSearchResults("Beny Jr", {
+    ytMusic: [
+      { id: "ym_kaw", title: "Kawasaki", artist: "Beny Jr", duration: 195, engine: "youtube" },
+      { id: "ym_maf", title: "Mafioso", artist: "Beny Jr", duration: 194, engine: "youtube" },
+    ],
+    ytHtml: [
+      { id: "yh_reup", title: "Beny Jr Fajos", artist: "MORAD MDL", duration: 234, engine: "youtube" },
+    ],
+    sc: [],
+  });
+  assert.equal(artistQuery[0]?.id, "ym_kaw");
+  assert.equal(artistQuery[1]?.id, "ym_maf");
+});
+
+

@@ -1,4 +1,8 @@
-import { searchTracksApi } from "./api";
+import {
+  resolveNativeStreamApi,
+  searchTracksApi,
+  type ResolvedStreamInfo,
+} from "./api";
 import { BRAND } from "./brand";
 import { CATALOG_BY_ID, TRACKS } from "./catalog";
 import { getLocalAudioUrl } from "./local-library";
@@ -7,6 +11,7 @@ import {
   loadAndPlayNativeAudio,
   pauseNativeAudio,
   playNativeAudio,
+  primeNativeAudio,
   seekNativeAudio,
   setNativeAudioHooks,
   setNativeAudioVolume,
@@ -18,7 +23,9 @@ import {
   clampSeekPosition,
   computeNextIndex,
   computePrevAction,
+  isIOSUserAgent,
   isNativeAudioTrack,
+  needsNativeStreamResolution,
   shouldIgnoreBackgroundPause,
   shuffleQueuePreservingCurrent,
 } from "./playback-logic";
@@ -45,9 +52,26 @@ let lastHiddenAt = 0;
 let userPaused = false;
 let bgResumeAttempts = 0;
 let bgResumeTimers: number[] = [];
+let prefetchTimer = 0;
 let activeEngine: "native" | "youtube" = "native";
+let loadedNativeTrackId: string | null = null;
+let armSerial = 0;
+
 const unembeddableIds = new Set<string>();
 const recoveryCounts = new Map<string, number>();
+
+const STREAM_CACHE_TTL_MS = 10 * 60 * 1000;
+const resolvedStreamCache = new Map<string, { at: number; info: ResolvedStreamInfo }>();
+const inflightResolves = new Map<string, Promise<ResolvedStreamInfo | null>>();
+
+function isIOS(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return isIOSUserAgent(navigator.userAgent ?? "", navigator.maxTouchPoints ?? 0);
+}
+
+function maybeStartKeepalive() {
+  if (!isIOS()) startBgKeepalive();
+}
 
 function currentTrack() {
   const { queue, index } = usePlayer.getState();
@@ -65,18 +89,70 @@ function clearBgResumeTimers() {
   bgResumeTimers = [];
 }
 
+function getCachedResolvedStream(track: Track): ResolvedStreamInfo | null {
+  const hit = resolvedStreamCache.get(track.id);
+  if (!hit) return null;
+  if (Date.now() - hit.at > STREAM_CACHE_TTL_MS) {
+    resolvedStreamCache.delete(track.id);
+    return null;
+  }
+  return hit.info;
+}
+
+async function resolveAndCacheStream(track: Track): Promise<ResolvedStreamInfo | null> {
+  const cached = getCachedResolvedStream(track);
+  if (cached) return cached;
+
+  const existing = inflightResolves.get(track.id);
+  if (existing) return existing;
+
+  const task = resolveNativeStreamApi(track)
+    .then((info) => {
+      if (info) {
+        resolvedStreamCache.set(track.id, { at: Date.now(), info });
+      }
+      return info;
+    })
+    .finally(() => {
+      inflightResolves.delete(track.id);
+    });
+
+  inflightResolves.set(track.id, task);
+  return task;
+}
+
+function primeIfNeeded(track: Track | null) {
+  if (!track || !isIOS()) return;
+  if (!needsNativeStreamResolution(track) || getCachedResolvedStream(track)) return;
+  primeNativeAudio();
+}
+
+function prefetchNextStream() {
+  if (typeof window === "undefined") return;
+  window.clearTimeout(prefetchTimer);
+  prefetchTimer = window.setTimeout(() => {
+    const { queue, index, repeat } = usePlayer.getState();
+    const decision = computeNextIndex(index, queue.length, repeat);
+    if (decision.action !== "play") return;
+    const nextTrack = queue[decision.nextIndex];
+    if (!nextTrack || !needsNativeStreamResolution(nextTrack)) return;
+    if (getCachedResolvedStream(nextTrack)) return;
+    void resolveAndCacheStream(nextTrack);
+  }, 1500);
+}
+
 function scheduleYoutubeBgResume() {
   if (typeof window === "undefined") return;
   clearBgResumeTimers();
   playVideo();
-  startBgKeepalive();
-  const delays = [100, 300, 700, 1400];
+  maybeStartKeepalive();
+  const delays = isIOS() ? [120, 450] : [100, 300, 700, 1400];
   for (const delay of delays) {
     const id = window.setTimeout(() => {
       if (activeEngine !== "youtube" || userPaused || !usePlayer.getState().playing) return;
       if (getPlayerState() !== 1) {
         playVideo();
-        startBgKeepalive();
+        maybeStartKeepalive();
       }
     }, delay);
     bgResumeTimers.push(id);
@@ -86,7 +162,7 @@ function scheduleYoutubeBgResume() {
 function syncBodyPlaybackState(playing: boolean, track: Track | null) {
   if (typeof document === "undefined") return;
   document.body.dataset.playing = playing ? "true" : "false";
-  document.body.dataset.audioEngine = !track ? "idle" : isNativeAudioTrack(track) ? "native" : "youtube";
+  document.body.dataset.audioEngine = !track ? "idle" : activeEngine;
   document.body.dataset.backgroundAudio = track ? "active" : "idle";
 }
 
@@ -126,6 +202,7 @@ function startYoutubeTicker() {
   stopTicker();
   ticker = window.setInterval(() => {
     if (activeEngine !== "youtube") return;
+    if (getPlayerState() !== 1) return;
     const times = readTimes();
     const prevState = usePlayer.getState();
     const duration = times.duration || prevState.duration;
@@ -135,17 +212,26 @@ function startYoutubeTicker() {
   }, 500);
 }
 
-async function resolveNativeSource(track: Track): Promise<string> {
+async function resolveDirectLocalOrExternal(track: Track): Promise<ResolvedStreamInfo | null> {
   if (track.engine === "local" || track.id.startsWith("local:")) {
     const url = await getLocalAudioUrl(track.id);
     if (!url) throw new Error("Este archivo local ya no está en el dispositivo.");
-    return url;
+    return { url, kind: "stream", source: "local" };
   }
-  if (track.streamUrl) return track.streamUrl;
-  throw new Error("Esta pista no tiene URL de audio directo.");
+  if (track.streamUrl && track.streamUrl.startsWith("https://")) {
+    return { url: track.streamUrl, kind: "stream", source: "stream" };
+  }
+  return null;
+}
+
+function canFallbackToYoutube(track: Track): boolean {
+  return !track.id.startsWith("sc:") && !track.id.startsWith("audius:") && !track.id.startsWith("local:");
 }
 
 async function arm(track: Track) {
+  armSerial += 1;
+  const serial = armSerial;
+
   userPaused = false;
   bgResumeAttempts = 0;
   clearBgResumeTimers();
@@ -153,28 +239,72 @@ async function arm(track: Track) {
   usePrefs.getState().remember([track]);
   usePrefs.getState().pushRecent(track.id);
   installMediaSession();
-  syncSession(track, true);
 
-  if (isNativeAudioTrack(track)) {
+  const direct = await resolveDirectLocalOrExternal(track);
+  if (serial !== armSerial) return;
+
+  if (direct) {
     activeEngine = "native";
+    loadedNativeTrackId = track.id;
     stopTicker();
     stopBgKeepalive();
     pauseVideo();
+    syncSession(track, true);
     const { volume, muted } = usePrefs.getState();
-    const url = await resolveNativeSource(track);
-    await loadAndPlayNativeAudio(url);
+    await loadAndPlayNativeAudio(direct.url, direct.kind);
+    if (serial !== armSerial) return;
     setNativeAudioVolume(muted ? 0 : volume);
+    prefetchNextStream();
     return;
   }
 
+  let resolved = getCachedResolvedStream(track);
+  if (!resolved) {
+    resolved = await resolveAndCacheStream(track);
+    if (serial !== armSerial) return;
+  }
+
+  if (resolved) {
+    activeEngine = "native";
+    loadedNativeTrackId = track.id;
+    stopTicker();
+    stopBgKeepalive();
+    pauseVideo();
+    syncSession(track, true);
+    const { volume, muted } = usePrefs.getState();
+    try {
+      await loadAndPlayNativeAudio(resolved.url, resolved.kind);
+      if (serial !== armSerial) return;
+      setNativeAudioVolume(muted ? 0 : volume);
+      prefetchNextStream();
+      return;
+    } catch {
+      if (serial !== armSerial) return;
+      resolvedStreamCache.delete(track.id);
+      loadedNativeTrackId = null;
+      if (!canFallbackToYoutube(track)) {
+        throw new Error("No se pudo iniciar el audio de esta pista.");
+      }
+    }
+  }
+
+  if (!canFallbackToYoutube(track)) {
+    throw new Error("Esta pista no tiene fuente de audio disponible ahora.");
+  }
+
   activeEngine = "youtube";
+  loadedNativeTrackId = null;
   pauseNativeAudio();
-  startBgKeepalive();
+  syncSession(track, true);
+  maybeStartKeepalive();
   await ensurePlayer();
+  if (serial !== armSerial) return;
   loadAndPlay(track.id);
+  prefetchNextStream();
 }
 
 export async function playTrack(track: Track, queue?: Track[], options?: { dj?: boolean }) {
+  primeIfNeeded(track);
   const list = queue && queue.length > 0 ? queue : [track];
   const index = Math.max(0, list.findIndex((item) => item.id === track.id));
   userPaused = false;
@@ -207,6 +337,7 @@ export async function playTrack(track: Track, queue?: Track[], options?: { dj?: 
 export async function playIndex(index: number) {
   const track = usePlayer.getState().queue[index];
   if (!track) return;
+  primeIfNeeded(track);
   userPaused = false;
   usePlayer.setState({
     index,
@@ -234,7 +365,7 @@ export async function togglePlay() {
     userPaused = true;
     clearBgResumeTimers();
     stopBgKeepalive();
-    if (isNativeAudioTrack(track)) pauseNativeAudio();
+    if (activeEngine === "native") pauseNativeAudio();
     else pauseVideo();
     stopTicker();
     usePlayer.setState({ playing: false });
@@ -242,27 +373,26 @@ export async function togglePlay() {
     return;
   }
 
+  primeIfNeeded(track);
   userPaused = false;
   bgResumeAttempts = 0;
   usePlayer.setState({ playing: true, error: null });
   try {
     holdPause();
     installMediaSession();
-    syncSession(track, true);
-    if (isNativeAudioTrack(track)) {
-      activeEngine = "native";
-      stopBgKeepalive();
-      pauseVideo();
-      const url = await resolveNativeSource(track);
-      await loadAndPlayNativeAudio(url).catch(() => playNativeAudio());
-    } else {
-      activeEngine = "youtube";
-      pauseNativeAudio();
-      startBgKeepalive();
-      await ensurePlayer();
-      if (getLoadedId() === track.id) playVideo();
-      else loadAndPlay(track.id);
+    if (activeEngine === "native" && loadedNativeTrackId === track.id) {
+      syncSession(track, true);
+      await playNativeAudio();
+      return;
     }
+    if (activeEngine === "youtube" && getLoadedId() === track.id && !needsNativeStreamResolution(track)) {
+      syncSession(track, true);
+      maybeStartKeepalive();
+      await ensurePlayer();
+      playVideo();
+      return;
+    }
+    await arm(track);
   } catch {
     stopBgKeepalive();
     usePlayer.setState({ playing: false, error: "Pulsa reproducir otra vez para activar el audio." });
@@ -303,8 +433,7 @@ export function seek(seconds: number) {
   const duration = usePlayer.getState().duration;
   const nextTime = clampSeekPosition(seconds, duration);
   usePlayer.setState({ progress: nextTime });
-  const track = currentTrack();
-  if (isNativeAudioTrack(track)) seekNativeAudio(nextTime);
+  if (activeEngine === "native") seekNativeAudio(nextTime);
   else seekTo(nextTime);
   publishPosition(nextTime, duration);
 }
@@ -412,10 +541,16 @@ function onEnded() {
     userPaused = false;
     holdPause();
     usePlayer.setState({ playing: true, progress: 0, error: null });
-    if (isNativeAudioTrack(track)) {
-      void arm(track);
+    if (activeEngine === "native") {
+      if (loadedNativeTrackId === track.id) {
+        seekNativeAudio(0);
+        void playNativeAudio().catch(() => void arm(track));
+      } else {
+        void arm(track);
+      }
+      syncSession(track, true);
     } else {
-      startBgKeepalive();
+      maybeStartKeepalive();
       loadAndPlay(track.id);
       syncSession(track, true);
     }
@@ -455,14 +590,6 @@ export function installMediaSession() {
   });
   bind("previoustrack", () => void prev());
   bind("nexttrack", () => void next());
-  bind("seekbackward", (details) => {
-    const offset = typeof details.seekOffset === "number" ? details.seekOffset : 10;
-    seek(usePlayer.getState().progress - offset);
-  });
-  bind("seekforward", (details) => {
-    const offset = typeof details.seekOffset === "number" ? details.seekOffset : 10;
-    seek(usePlayer.getState().progress + offset);
-  });
   bind("seekto", (details) => {
     if (typeof details.seekTime === "number") seek(details.seekTime);
   });
@@ -474,7 +601,7 @@ if (typeof document !== "undefined") {
     const track = currentTrack();
     if (!usePlayer.getState().playing || userPaused || !track) return;
     syncSession(track, true);
-    if (isNativeAudioTrack(track)) {
+    if (activeEngine === "native") {
       void playNativeAudio().catch(() => undefined);
     } else {
       scheduleYoutubeBgResume();
@@ -489,9 +616,9 @@ if (typeof document !== "undefined") {
     const track = currentTrack();
     if (!usePlayer.getState().playing || userPaused || !track) return;
     syncSession(track, true);
-    if (!isNativeAudioTrack(track) && getPlayerState() !== 1) {
+    if (activeEngine === "youtube" && getPlayerState() !== 1) {
       playVideo();
-      startBgKeepalive();
+      maybeStartKeepalive();
     }
   });
 
@@ -541,8 +668,18 @@ setNativeAudioHooks({
   },
   onError: (message) => {
     if (activeEngine !== "native") return;
+    const track = currentTrack();
+    if (track && loadedNativeTrackId === track.id && canFallbackToYoutube(track)) {
+      resolvedStreamCache.delete(track.id);
+      loadedNativeTrackId = null;
+      activeEngine = "youtube";
+      syncSession(track, true);
+      maybeStartKeepalive();
+      void ensurePlayer().then(() => loadAndPlay(track.id));
+      return;
+    }
     usePlayer.setState({ playing: false, error: message });
-    syncSession(currentTrack(), false);
+    syncSession(track, false);
   },
 });
 
@@ -556,17 +693,19 @@ setPlayerHooks({
       clearBgResumeTimers();
       usePlayer.setState({ playing: true, error: null });
       startYoutubeTicker();
-      startBgKeepalive();
+      maybeStartKeepalive();
       syncSession(track, true);
       return;
     }
     if (code === 2) {
-      const ignore = shouldIgnoreBackgroundPause({
-        userPaused,
-        isHidden: typeof document !== "undefined" && document.hidden,
-        holdActive: Date.now() < holdPauseUntil,
-        recentlyHidden: Date.now() - lastHiddenAt < 2500,
-      });
+      const ignore =
+        !isIOS() &&
+        shouldIgnoreBackgroundPause({
+          userPaused,
+          isHidden: typeof document !== "undefined" && document.hidden,
+          holdActive: Date.now() < holdPauseUntil,
+          recentlyHidden: Date.now() - lastHiddenAt < 2500,
+        });
       if (ignore && bgResumeAttempts < 6) {
         bgResumeAttempts += 1;
         scheduleYoutubeBgResume();

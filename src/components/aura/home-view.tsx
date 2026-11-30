@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AudioLines, Play, Upload } from "lucide-react";
-import { fetchAudiusTrending } from "@/lib/api";
-import { PLAYLISTS, tracksFrom } from "@/lib/catalog";
+import { fetchDiscoverTracks } from "@/lib/api";
+import { PLAYLISTS, TRACKS, tracksFrom } from "@/lib/catalog";
 import { saveLocalAudioFiles } from "@/lib/local-library";
 import { artwork, onArtworkError } from "@/lib/media";
 import { playTrack, startDj } from "@/lib/playback";
@@ -47,15 +47,15 @@ export function HomeView() {
   const addLocalTracks = usePrefs((state) => state.addLocalTracks);
   const remember = usePrefs((state) => state.remember);
 
-  const [bgTracks, setBgTracks] = useState<Track[]>([]);
+  const [discoverTracks, setDiscoverTracks] = useState<Track[]>(() => TRACKS.slice(0, 12));
   const [uploadNote, setUploadNote] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchAudiusTrending(controller.signal)
+    fetchDiscoverTracks(controller.signal)
       .then((tracks) => {
         if (controller.signal.aborted || !tracks.length) return;
-        setBgTracks(tracks);
+        setDiscoverTracks(tracks);
         remember(tracks);
       })
       .catch(() => undefined);
@@ -68,7 +68,7 @@ export function HomeView() {
 
   return (
     <div>
-      <button type="button" className="dj-banner panel" onClick={() => void startDj(bgTracks)}>
+      <button type="button" className="dj-banner panel" onClick={() => void startDj(discoverTracks)}>
         <span className="dj-mark" aria-hidden="true">
           <AudioLines />
         </span>
@@ -85,8 +85,8 @@ export function HomeView() {
       <section className="section">
         <div className="section-head">
           <div>
-            <h2>Audio en 2º plano (Móvil)</h2>
-            <p className="note">Sigue sonando al salir del navegador o bloquear la pantalla, con panel de control.</p>
+            <h2>Descubrir</h2>
+            <p className="note">Lo más escuchado en YouTube Music y tus archivos guardados.</p>
           </div>
           <label className="ghost-btn glass upload-pill">
             <Upload />
@@ -125,10 +125,10 @@ export function HomeView() {
             ))}
           </div>
         ) : null}
-        {bgTracks.length > 0 ? (
+        {discoverTracks.length > 0 ? (
           <div className="rail">
-            {bgTracks.map((track) => (
-              <TrackCard key={track.id} track={track} queue={bgTracks} />
+            {discoverTracks.map((track) => (
+              <TrackCard key={track.id} track={track} queue={discoverTracks} />
             ))}
           </div>
         ) : null}

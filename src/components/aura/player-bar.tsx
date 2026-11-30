@@ -50,7 +50,9 @@ export function PlayerBar() {
             <strong>{track ? track.title : "Elige una canción"}</strong>
             <span>
               {track
-                ? `${track.artist} · ${track.engine === "local" || track.id.startsWith("local:") ? "Offline · 2º plano" : "2º plano activo"}`
+                ? track.engine === "local" || track.id.startsWith("local:")
+                  ? `${track.artist} · Offline`
+                  : track.artist
                 : BRAND.tagline}
             </span>
             {error ? <p className="player-error">{error}</p> : null}

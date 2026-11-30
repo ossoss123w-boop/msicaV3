@@ -86,8 +86,8 @@ export function ensurePlayer() {
             return;
           }
           new YT.Player(host, {
-            width: "1",
-            height: "1",
+            width: "200",
+            height: "112",
             playerVars: {
               autoplay: 0,
               controls: 0,

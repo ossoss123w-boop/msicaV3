@@ -191,8 +191,8 @@ export function SettingsButton() {
             <Toggle label="Desenfoque" hint="Efecto cristal en los paneles" on={blur} onClick={() => setBlur(!blur)} />
           </div>
           <p className="note">
-            Todas las canciones mantienen el control en pantalla de bloqueo y reproducción en <strong>2º plano</strong>.
-            También puedes subir tus archivos MP3 en Biblioteca para escucharlos sin conexión.
+            Incluye controles multimedia en pantalla de bloqueo y reproducción sin conexión para los archivos MP3 que
+            subas en Biblioteca.
           </p>
         </Dialog.Content>
       </Dialog.Portal>

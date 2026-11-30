@@ -1,4 +1,6 @@
-import { buildSilentWavBytes } from "./playback-logic";
+import Hls from "hls.js";
+import type { ResolvedStreamKind } from "./api";
+import { buildSilentWavBytes, shouldUseNativeHls } from "./playback-logic";
 
 type NativeAudioHooks = {
   onPlay: () => void;
@@ -11,7 +13,13 @@ type NativeAudioHooks = {
 let audioEl: HTMLAudioElement | null = null;
 let keepaliveEl: HTMLAudioElement | null = null;
 let keepaliveUrl: string | null = null;
+let primeUrl: string | null = null;
+let hlsInstance: Hls | null = null;
 let loadedUrl: string | null = null;
+let loadedKind: ResolvedStreamKind | null = null;
+let isPriming = false;
+let audioUnlocked = false;
+let loadSerial = 0;
 
 const hooks: NativeAudioHooks = {
   onPlay: () => undefined,
@@ -29,6 +37,25 @@ export function setNativeAudioHooks(next: NativeAudioHooks) {
   hooks.onError = next.onError;
 }
 
+function destroyHls() {
+  if (!hlsInstance) return;
+  try {
+    hlsInstance.destroy();
+  } catch {
+    /* ignore */
+  }
+  hlsInstance = null;
+}
+
+function getPrimeWavUrl(): string {
+  if (primeUrl) return primeUrl;
+  const bytes = buildSilentWavBytes(0.2);
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const blob = new Blob([buffer], { type: "audio/wav" });
+  primeUrl = URL.createObjectURL(blob);
+  return primeUrl;
+}
+
 export function ensureNativeAudio(): HTMLAudioElement {
   if (audioEl) return audioEl;
   const el = document.createElement("audio");
@@ -36,27 +63,65 @@ export function ensureNativeAudio(): HTMLAudioElement {
   el.preload = "auto";
   el.setAttribute("playsinline", "true");
   el.setAttribute("webkit-playsinline", "true");
-  el.crossOrigin = "anonymous";
   el.style.display = "none";
   document.body.appendChild(el);
 
-  el.addEventListener("play", () => hooks.onPlay());
+  el.addEventListener("play", () => {
+    audioUnlocked = true;
+    if (isPriming) return;
+    hooks.onPlay();
+  });
   el.addEventListener("pause", () => {
+    if (isPriming) return;
     if (!el.ended) hooks.onPause();
   });
-  el.addEventListener("ended", () => hooks.onEnded());
+  el.addEventListener("ended", () => {
+    if (isPriming) return;
+    hooks.onEnded();
+  });
   el.addEventListener("timeupdate", () => {
+    if (isPriming) return;
     hooks.onTimeUpdate(el.currentTime || 0, Number.isFinite(el.duration) ? el.duration : 0);
   });
   el.addEventListener("loadedmetadata", () => {
+    if (isPriming) return;
     hooks.onTimeUpdate(el.currentTime || 0, Number.isFinite(el.duration) ? el.duration : 0);
   });
   el.addEventListener("error", () => {
+    if (isPriming) return;
     hooks.onError("No se pudo reproducir esta pista de audio.");
   });
 
   audioEl = el;
   return el;
+}
+
+/**
+ * Unlocks the single HTMLAudioElement synchronously inside a user tap gesture on iOS
+ * before any async fetch runs, without triggering player state transitions.
+ */
+export function primeNativeAudio() {
+  if (typeof document === "undefined" || audioUnlocked) return;
+  try {
+    const el = ensureNativeAudio();
+    if (!el.paused) {
+      audioUnlocked = true;
+      return;
+    }
+    destroyHls();
+    isPriming = true;
+    loadedUrl = null;
+    loadedKind = null;
+    el.src = getPrimeWavUrl();
+    void el.play().then(
+      () => {
+        audioUnlocked = true;
+      },
+      () => undefined,
+    );
+  } catch {
+    /* ignore */
+  }
 }
 
 function ensureKeepaliveAudio(): HTMLAudioElement {
@@ -103,29 +168,107 @@ export function stopBgKeepalive() {
   }
 }
 
-export async function loadAndPlayNativeAudio(url: string) {
+function isHlsStream(url: string, kind?: ResolvedStreamKind | null): boolean {
+  if (kind === "hls") return true;
+  return /\.m3u8(\?|$)/i.test(url);
+}
+
+export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKind = "stream") {
   stopBgKeepalive();
   const el = ensureNativeAudio();
-  if (loadedUrl !== url) {
-    loadedUrl = url;
-    el.src = url;
-    el.load();
+  isPriming = false;
+  loadSerial += 1;
+  const serial = loadSerial;
+
+  if (loadedUrl === url && loadedKind === kind && el.readyState >= 2) {
+    await el.play();
+    return;
   }
+
+  destroyHls();
+  loadedUrl = url;
+  loadedKind = kind;
+
+  const hlsNeeded = isHlsStream(url, kind);
+  const useNativeHls =
+    hlsNeeded &&
+    shouldUseNativeHls({
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+      maxTouchPoints: typeof navigator !== "undefined" ? navigator.maxTouchPoints : 0,
+      canPlayNativeHls: el.canPlayType("application/vnd.apple.mpegurl") !== "",
+      hlsJsSupported: Hls.isSupported(),
+    });
+
+  if (hlsNeeded && !useNativeHls && Hls.isSupported()) {
+    el.removeAttribute("src");
+    el.load();
+    const hls = new Hls({
+      enableWorker: true,
+      lowLatencyMode: false,
+      startLevel: -1,
+    });
+    hlsInstance = hls;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        hls.off(Hls.Events.MANIFEST_PARSED, onManifest);
+        hls.off(Hls.Events.ERROR, onErr);
+      };
+      const onManifest = () => {
+        if (settled || serial !== loadSerial) {
+          cleanup();
+          resolve();
+          return;
+        }
+        settled = true;
+        cleanup();
+        el.play()
+          .then(() => {
+            audioUnlocked = true;
+            resolve();
+          })
+          .catch(reject);
+      };
+      const onErr = (_evt: unknown, data: { fatal?: boolean }) => {
+        if (!data?.fatal || settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("No se pudo cargar el stream de audio."));
+      };
+      hls.on(Hls.Events.MANIFEST_PARSED, onManifest);
+      hls.on(Hls.Events.ERROR, onErr);
+      hls.loadSource(url);
+      hls.attachMedia(el);
+    });
+    return;
+  }
+
+  el.src = url;
+  el.load();
   await el.play();
+  audioUnlocked = true;
 }
 
 export async function playNativeAudio() {
   stopBgKeepalive();
+  isPriming = false;
   const el = ensureNativeAudio();
   await el.play();
+  audioUnlocked = true;
 }
 
 export function pauseNativeAudio() {
+  isPriming = false;
   if (!audioEl) return;
   audioEl.pause();
 }
 
 export function stopNativeAudio() {
+  isPriming = false;
+  destroyHls();
+  loadedUrl = null;
+  loadedKind = null;
   if (!audioEl) return;
   audioEl.pause();
 }
@@ -147,7 +290,7 @@ export function setNativeAudioVolume(volume: number) {
 }
 
 export function readNativeAudioTimes() {
-  if (!audioEl) return { progress: 0, duration: 0 };
+  if (!audioEl || isPriming) return { progress: 0, duration: 0 };
   return {
     progress: audioEl.currentTime || 0,
     duration: Number.isFinite(audioEl.duration) ? audioEl.duration : 0,

@@ -32,10 +32,11 @@ export default defineConfig(() => {
           id: "/",
           name: "BY MONTA",
           short_name: "BY MONTA",
-          description: "Tu música, a tu manera. Reproductor PWA con audio en segundo plano y control en pantalla de bloqueo.",
+          description: "Tu música, a tu manera. App web instalable con listas de Spotify, biblioteca offline y controles multimedia.",
           theme_color: "#0a0a0a",
           background_color: "#0a0a0a",
           display: "standalone",
+          orientation: "any",
           start_url: "/",
           scope: "/",
           icons: [

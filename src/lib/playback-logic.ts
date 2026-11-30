@@ -129,3 +129,37 @@ export function shouldIgnoreBackgroundPause(params: {
   return params.isHidden || params.recentlyHidden;
 }
 
+export function isIOSUserAgent(ua: string, maxTouchPoints = 0): boolean {
+  const lower = ua.toLowerCase();
+  if (/iphone|ipad|ipod/.test(lower)) return true;
+  return /macintosh/.test(lower) && maxTouchPoints > 1;
+}
+
+export function shouldUseNativeHls(params: {
+  userAgent: string;
+  maxTouchPoints?: number;
+  canPlayNativeHls: boolean;
+  hlsJsSupported: boolean;
+}): boolean {
+  if (isIOSUserAgent(params.userAgent, params.maxTouchPoints ?? 0)) {
+    return true;
+  }
+  const lower = params.userAgent.toLowerCase();
+  const isSafari = /safari/.test(lower) && !/chrome|chromium|crios|edg|android|firefox|fxios/.test(lower);
+  if (isSafari && params.canPlayNativeHls) {
+    return true;
+  }
+  if (params.hlsJsSupported) {
+    return false;
+  }
+  return params.canPlayNativeHls;
+}
+
+export function needsNativeStreamResolution(track: Track | null | undefined): boolean {
+  if (!track) return false;
+  if (track.engine === "local" || track.id.startsWith("local:")) return false;
+  if (track.streamUrl && track.streamUrl.startsWith("https://")) return false;
+  return true;
+}
+
+

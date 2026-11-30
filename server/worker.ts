@@ -2,10 +2,15 @@ import { searchCatalog } from "../src/lib/catalog.ts";
 import { parseSpotifyUrl, type SpotifyTrackInput } from "./music-parsers.ts";
 import {
   extractAllSpotifyTracks,
-  fetchAudiusTrending,
+  fetchDiscoverTracks,
   mapSpotifyTracks,
   runSearch,
 } from "./music-service.ts";
+import {
+  proxyYouTubeAudioResponse,
+  resolveBestNativeStream,
+  resolveSoundCloudStreamById,
+} from "./stream-service.ts";
 
 interface WorkerEnv {
   ASSETS?: {
@@ -31,9 +36,48 @@ async function handleApiRequest(request: Request): Promise<Response> {
     return jsonResponse({ ok: true });
   }
 
-  if (path === "/api/audius/trending" && request.method === "GET") {
-    const tracks = await fetchAudiusTrending();
+  if ((path === "/api/discover" || path === "/api/audius/trending") && request.method === "GET") {
+    const tracks = await fetchDiscoverTracks();
     return jsonResponse({ tracks });
+  }
+
+  if (path === "/api/stream/resolve" && request.method === "GET") {
+    const id = (url.searchParams.get("id") ?? "").trim().slice(0, 80);
+    const title = (url.searchParams.get("title") ?? "").trim().slice(0, 180);
+    const artist = (url.searchParams.get("artist") ?? "").trim().slice(0, 180);
+    const rawDur = Number(url.searchParams.get("duration") ?? 0);
+    const duration = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : undefined;
+    if (!id && !title) {
+      return jsonResponse({ url: null, kind: null, source: "none" }, 400);
+    }
+    try {
+      const resolved = await resolveBestNativeStream({ id, title, artist, duration });
+      return jsonResponse(resolved);
+    } catch {
+      return jsonResponse({ url: null, kind: null, source: "none" });
+    }
+  }
+
+  if (path === "/api/stream" && request.method === "GET") {
+    const sc = (url.searchParams.get("sc") ?? "").trim().slice(0, 32);
+    if (sc) {
+      try {
+        const resolved = await resolveSoundCloudStreamById(sc);
+        if (!resolved) return jsonResponse({ error: "Audio no disponible." }, 404);
+        return Response.redirect(resolved.url, 302);
+      } catch {
+        return jsonResponse({ error: "No se pudo abrir la pista." }, 502);
+      }
+    }
+    const yt = (url.searchParams.get("yt") ?? "").trim().slice(0, 24);
+    if (!yt) {
+      return jsonResponse({ error: "Parámetro de pista requerido." }, 400);
+    }
+    try {
+      return await proxyYouTubeAudioResponse(yt, request.headers.get("range"));
+    } catch {
+      return jsonResponse({ error: "Error de transmisión." }, 502);
+    }
   }
 
   if (path === "/api/search" && request.method === "GET") {

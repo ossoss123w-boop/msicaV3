@@ -7,8 +7,11 @@ import {
   computeNextIndex,
   computePrevAction,
   formatTime,
+  isIOSUserAgent,
   isNativeAudioTrack,
+  needsNativeStreamResolution,
   shouldIgnoreBackgroundPause,
+  shouldUseNativeHls,
   shuffleQueuePreservingCurrent,
 } from "./playback-logic.ts";
 import type { Track } from "./types.ts";
@@ -106,4 +109,67 @@ test("shouldIgnoreBackgroundPause protects playback during backgrounding unless 
     true,
   );
 });
+
+test("isIOSUserAgent detects iPhone, iPad, and iPadOS desktop-mode touch devices", () => {
+  assert.equal(isIOSUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"), true);
+  assert.equal(isIOSUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 5), true);
+  assert.equal(isIOSUserAgent("Mozilla/5.0 (Linux; Android 14; Pixel 8)"), false);
+  assert.equal(isIOSUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 0), false);
+});
+
+test("shouldUseNativeHls forces native AVPlayer on iOS/Safari and hls.js on Chrome", () => {
+  assert.equal(
+    shouldUseNativeHls({
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
+      maxTouchPoints: 5,
+      canPlayNativeHls: true,
+      hlsJsSupported: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldUseNativeHls({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/128.0.0.0 Safari/537.36",
+      canPlayNativeHls: false,
+      hlsJsSupported: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldUseNativeHls({
+      userAgent: "Mozilla/5.0 (Linux; Android 14) Chrome/128.0.0.0 Mobile Safari/537.36",
+      canPlayNativeHls: true,
+      hlsJsSupported: true,
+    }),
+    false,
+  );
+});
+
+test("needsNativeStreamResolution skips local files and direct HTTPS Audius streams", () => {
+  assert.equal(needsNativeStreamResolution({ id: "local:1", title: "A", artist: "B", duration: 100, engine: "local" }), false);
+  assert.equal(
+    needsNativeStreamResolution({
+      id: "audius:1",
+      title: "A",
+      artist: "B",
+      duration: 100,
+      engine: "stream",
+      streamUrl: "https://discoveryprovider.audius.co/v1/tracks/1/stream",
+    }),
+    false,
+  );
+  assert.equal(
+    needsNativeStreamResolution({
+      id: "sc:12345",
+      title: "Fotos",
+      artist: "Beny Jr",
+      duration: 173,
+      engine: "stream",
+      streamUrl: "/api/stream?sc=12345",
+    }),
+    true,
+  );
+  assert.equal(needsNativeStreamResolution({ id: "4NRXx6U8ABQ", title: "Blinding Lights", artist: "The Weeknd", duration: 200, engine: "youtube" }), true);
+});
+
 

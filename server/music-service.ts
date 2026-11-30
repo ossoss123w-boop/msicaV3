@@ -1,4 +1,4 @@
-import { searchCatalog } from "../src/lib/catalog.ts";
+import { searchCatalog, TRACKS } from "../src/lib/catalog.ts";
 import type { SearchResponse, Track } from "../src/lib/types.ts";
 import {
   parseSpotifyEmbed,
@@ -7,12 +7,13 @@ import {
   parseYouTubeHtmlSearch,
   parseYouTubeMusicSearch,
   pickBestMatch,
+  rankSearchResults,
   splitCredit,
   takeUniqueTracks,
   type SpotifyTrackInput,
 } from "./music-parsers.ts";
+import { searchSoundCloudTracks } from "./stream-service.ts";
 
-const AUDIUS_DISCOVERY = "https://discoveryprovider.audius.co";
 const YT_MUSIC_API = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const SPOTIFY_PATHFINDER = "https://api-partner.spotify.com/pathfinder/v1/query";
 const SPOTIFY_PLAYLIST_HASH = "b39f62e9b566aa849b1780927de1450f47e02c54abf1e66e513f96e849591e41";
@@ -47,80 +48,35 @@ async function readJson(url: string, signal: AbortSignal, init?: RequestInit) {
   return response.json();
 }
 
-export function mapAudiusRows(rows: unknown): Track[] {
-  if (!Array.isArray(rows)) return [];
-  const tracks: Track[] = [];
-  for (const row of rows) {
-    if (!row || typeof row !== "object") continue;
-    const item = row as Record<string, unknown>;
-    const rawId = typeof item.id === "string" ? item.id.trim() : "";
-    const title = typeof item.title === "string" ? item.title.trim() : "";
-    if (!rawId || !title) continue;
-    const user = (item.user && typeof item.user === "object" ? item.user : {}) as Record<string, unknown>;
-    const artist =
-      typeof user.name === "string" && user.name.trim()
-        ? user.name.trim()
-        : typeof user.handle === "string"
-          ? user.handle.trim()
-          : "Audius";
-    const duration = typeof item.duration === "number" ? item.duration : 0;
-    const artwork = (item.artwork && typeof item.artwork === "object" ? item.artwork : {}) as Record<string, unknown>;
-    const artworkUrl =
-      (typeof artwork["480x480"] === "string" && artwork["480x480"]) ||
-      (typeof artwork["150x150"] === "string" && artwork["150x150"]) ||
-      undefined;
-
-    tracks.push({
-      id: `audius:${rawId}`,
-      title,
-      artist,
-      duration,
-      engine: "stream",
-      streamUrl: `${AUDIUS_DISCOVERY}/v1/tracks/${encodeURIComponent(rawId)}/stream?app_name=BY_MONTA`,
-      artworkUrl,
-    });
-  }
-  return takeUniqueTracks(tracks, 16);
-}
-
-export async function fetchAudiusTrending(): Promise<Track[]> {
+export async function fetchDiscoverTracks(): Promise<Track[]> {
   if (trendingCache && Date.now() - trendingCache.at < CACHE_TTL_MS) {
     return trendingCache.tracks;
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
   try {
-    const payload = (await readJson(
-      `${AUDIUS_DISCOVERY}/v1/tracks/trending?limit=16&app_name=BY_MONTA`,
-      controller.signal,
-    )) as { data?: unknown };
-    const tracks = mapAudiusRows(payload.data);
+    const [esUrban, popUrban, globalHits] = await Promise.all([
+      searchYouTubeMusic("Quevedo Bad Bunny Feid Myke Towers", true),
+      searchYouTubeMusic("Beny Jr Morad Rosalía Rauw Alejandro", true),
+      searchYouTubeMusic("The Weeknd Dua Lipa Billie Eilish Travis Scott", true),
+    ]);
+    const mixed: Track[] = [];
+    const maxLen = Math.max(esUrban.length, popUrban.length, globalHits.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      if (esUrban[i]) mixed.push(esUrban[i]!);
+      if (popUrban[i]) mixed.push(popUrban[i]!);
+      if (globalHits[i]) mixed.push(globalHits[i]!);
+    }
+    const tracks = takeUniqueTracks(mixed, 18);
     if (tracks.length > 0) {
       trendingCache = { at: Date.now(), tracks };
+      return tracks;
     }
-    return tracks;
   } catch {
-    return trendingCache?.tracks ?? [];
-  } finally {
-    clearTimeout(timer);
+    /* fallback below */
   }
+  return trendingCache?.tracks ?? TRACKS.slice(0, 18);
 }
 
-async function searchAudius(query: string): Promise<Track[]> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  try {
-    const payload = (await readJson(
-      `${AUDIUS_DISCOVERY}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=6&app_name=BY_MONTA`,
-      controller.signal,
-    )) as { data?: unknown };
-    return mapAudiusRows(payload.data);
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
-}
+export const fetchAudiusTrending = fetchDiscoverTracks;
 
 async function searchYouTubeMusic(query: string, songsOnly = true): Promise<Track[]> {
   const controller = new AbortController();
@@ -247,33 +203,42 @@ export async function runSearch(query: string): Promise<SearchResponse> {
   const cached = searchCache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.body;
 
-  const [ytHtmlTracks, audiusTracks] = await Promise.all([
+  const [ytMusicTracks, ytHtmlTracks, scTracks] = await Promise.all([
+    searchYouTubeMusic(query, true),
     searchYouTubeHtml(query),
-    searchAudius(query),
+    searchSoundCloudTracks(query, 10),
   ]);
 
-  let primaryTracks = ytHtmlTracks;
-  let source: SearchResponse["source"] = primaryTracks.length ? "youtube" : "local";
-
-  if (primaryTracks.length === 0) {
-    primaryTracks = await searchYouTubeMusic(query, true);
-    if (primaryTracks.length > 0) source = "youtube_music";
-  }
-
-  if (primaryTracks.length === 0) {
-    primaryTracks = await searchPipedOrInvidiousFallback(query);
-    if (primaryTracks.length > 0) source = "piped";
-  }
-
-  const combined = takeUniqueTracks(
-    [...primaryTracks, ...audiusTracks.slice(0, primaryTracks.length > 0 ? 3 : 8)],
+  let combined = rankSearchResults(
+    query,
+    {
+      ytMusic: ytMusicTracks,
+      ytHtml: ytHtmlTracks,
+      sc: scTracks,
+    },
     24,
   );
+  let source: SearchResponse["source"] = ytMusicTracks.length ? "youtube_music" : ytHtmlTracks.length ? "youtube" : "local";
+
+  if (combined.length === 0) {
+    const fallback = await searchPipedOrInvidiousFallback(query);
+    if (fallback.length > 0) {
+      combined = rankSearchResults(query, { ytMusic: [], ytHtml: fallback, sc: [] }, 24);
+      source = "piped";
+    }
+  }
 
   if (combined.length > 0) {
     const body: SearchResponse = {
       results: combined,
-      source: primaryTracks.length && audiusTracks.length ? "mixed" : audiusTracks.length ? "audius" : source,
+      source:
+        ytMusicTracks.length && (ytHtmlTracks.length || scTracks.length)
+          ? "mixed"
+          : ytMusicTracks.length
+            ? "youtube_music"
+            : scTracks.length && !ytMusicTracks.length && !ytHtmlTracks.length
+              ? "soundcloud"
+              : source,
     };
     searchCache.set(key, { at: Date.now(), body });
     return body;
@@ -310,9 +275,9 @@ async function resolveSpotifyTrack(target: SpotifyTrackInput): Promise<Track | n
     return exactLocal;
   }
 
-  let candidates = await searchYouTubeHtml(query);
+  let candidates = await searchYouTubeMusic(query, true);
   if (candidates.length === 0) {
-    candidates = await searchYouTubeMusic(query, true);
+    candidates = await searchYouTubeHtml(query);
   }
   if (candidates.length === 0) {
     candidates = await searchPipedOrInvidiousFallback(query);

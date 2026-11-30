@@ -30,9 +30,6 @@ export function TrackCard({ track, queue }: { track: Track; queue: Track[] }) {
             <i />
           </span>
         ) : null}
-        <span className="bg-badge" aria-hidden="true">
-          {isLocal ? "Offline" : "2º plano"}
-        </span>
         <span className={live ? "play-fab is-pause" : "play-fab"} aria-hidden="true">
           {live ? <Pause /> : <Play />}
         </span>

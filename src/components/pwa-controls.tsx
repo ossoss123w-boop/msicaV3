@@ -72,8 +72,8 @@ export function PWAInstallButton() {
                 </>
               )}
               <p className="note">
-                Consejo: todas las canciones siguen activas en <strong>2º plano</strong> con controles de avanzar,
-                retroceder y pausar en la pantalla de bloqueo, y tus archivos subidos funcionan incluso sin conexión.
+                Consejo: al añadirla a tu pantalla de inicio se abre como una app a pantalla completa y tus archivos
+                subidos funcionan incluso sin conexión.
               </p>
             </div>
             <button type="button" className="solid-btn guide-close" onClick={() => setShowGuide(false)}>

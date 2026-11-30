@@ -5,7 +5,6 @@ import { searchCatalog, tracksFrom } from "@/lib/catalog";
 import { deleteLocalAudioBlob, saveLocalAudioFiles } from "@/lib/local-library";
 import { artwork, formatTime, onArtworkError } from "@/lib/media";
 import { playTrack } from "@/lib/playback";
-import { isNativeAudioTrack } from "@/lib/playback-logic";
 import { usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
 import type { Track } from "@/lib/types";
@@ -23,7 +22,6 @@ function TrackRows({
     <ul className="track-list">
       {tracks.map((track) => {
         const isLocal = track.engine === "local" || track.id.startsWith("local:");
-        const nativeBg = isNativeAudioTrack(track);
         return (
           <li key={track.id}>
             <div className="track-line glass">
@@ -31,9 +29,7 @@ function TrackRows({
                 <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
                 <span>
                   <span className="result-title clamp-2">{track.title}</span>
-                  <span className="result-artist">
-                    {track.artist} · {isLocal ? "Offline · 2º plano" : nativeBg ? "Audio · 2º plano" : "2º plano"}
-                  </span>
+                  <span className="result-artist">{isLocal ? `${track.artist} · Offline` : track.artist}</span>
                 </span>
                 <span className="result-artist">{formatTime(track.duration)}</span>
               </button>
@@ -319,7 +315,7 @@ export function LibraryView() {
                     return;
                   }
                   addLocalTracks(saved);
-                  setUploadStatus(`${saved.length} pista(s) guardada(s) para escuchar offline y en 2º plano.`);
+                  setUploadStatus(`${saved.length} pista(s) guardada(s) para escuchar sin conexión.`);
                 })
                 .catch(() => setUploadStatus("Error al guardar el archivo de audio."));
             }}
@@ -345,8 +341,8 @@ export function LibraryView() {
       <section className="section">
         <div className="section-head">
           <div>
-            <h2>Tus archivos (Offline · 2º plano)</h2>
-            <p className="note">Sube canciones de tu móvil para escucharlas sin conexión y con pantalla bloqueada.</p>
+            <h2>Tus archivos (Offline)</h2>
+            <p className="note">Sube canciones desde tu dispositivo para escucharlas sin conexión.</p>
           </div>
           {localTracks[0] ? (
             <button type="button" className="solid-btn" onClick={() => void playTrack(localTracks[0] as Track, localTracks)}>
