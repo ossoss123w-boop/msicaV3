@@ -1,6 +1,6 @@
 import express from "express";
 import { searchCatalog } from "../src/lib/catalog.ts";
-import { parseSpotifyUrl } from "./music-parsers.ts";
+import { parseSpotifyUrl, type SpotifyTrackInput } from "./music-parsers.ts";
 import {
   extractAllSpotifyTracks,
   fetchAudiusTrending,
@@ -10,6 +10,7 @@ import {
 
 export function createApiRouter() {
   const router = express.Router();
+  router.use(express.json({ limit: "256kb" }));
 
   router.get("/health", (_req, res) => {
     res.json({ ok: true });
@@ -39,12 +40,50 @@ export function createApiRouter() {
     }
   });
 
+  router.post("/spotify", async (req, res) => {
+    try {
+      const payload = (req.body && typeof req.body === "object" ? req.body : {}) as { items?: unknown };
+      const rawItems = Array.isArray(payload.items) ? payload.items : [];
+      const items: SpotifyTrackInput[] = rawItems
+        .slice(0, 25)
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          title: typeof item.title === "string" ? item.title.trim().slice(0, 180) : "",
+          artist: typeof item.artist === "string" ? item.artist.trim().slice(0, 180) : "",
+        }))
+        .filter((item) => item.title.length > 0);
+      const tracks = await mapSpotifyTracks(items);
+      res.json({ tracks });
+    } catch (error) {
+      res.status(400).json({
+        error: error instanceof Error ? error.message : "No se pudieron resolver las canciones.",
+      });
+    }
+  });
+
   router.get("/spotify", async (req, res) => {
     const rawUrl = typeof req.query.url === "string" ? req.query.url.trim().slice(0, 400) : "";
+    const mode = typeof req.query.mode === "string" ? req.query.mode : "";
     const streamMode = req.query.stream === "1";
 
     if (!parseSpotifyUrl(rawUrl)) {
       res.status(400).json({ error: "Pega un enlace válido de playlist, álbum o canción de Spotify." });
+      return;
+    }
+
+    if (mode === "extract") {
+      try {
+        const extracted = await extractAllSpotifyTracks(rawUrl);
+        res.json({
+          name: extracted.name,
+          items: extracted.items,
+          total: extracted.items.length,
+        });
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : "No se pudo leer esa playlist.",
+        });
+      }
       return;
     }
 

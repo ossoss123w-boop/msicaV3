@@ -171,8 +171,86 @@ export async function importSpotifyPlaylistApi(
   url: string,
   onProgress?: (progress: SpotifyImportProgress) => void,
 ): Promise<{ name: string; tracks: Track[]; requested: number }> {
-  const response = await fetch(`/api/spotify?url=${encodeURIComponent(url)}&stream=1`);
+  const extractRes = await fetch(`/api/spotify?url=${encodeURIComponent(url)}&mode=extract`);
+  const extractType = extractRes.headers.get("content-type") ?? "";
 
+  if (extractType.includes("text/html")) {
+    throw new Error(
+      "La API /api/spotify no está desplegada en este entorno estático. Sube también wrangler.jsonc y server/worker.ts en Cloudflare Workers.",
+    );
+  }
+
+  if (extractRes.ok && extractType.includes("application/json")) {
+    const extracted = (await extractRes.json().catch(() => ({}))) as {
+      name?: string;
+      items?: Array<{ title: string; artist: string }>;
+      total?: number;
+      error?: string;
+    };
+
+    if (extracted.name && Array.isArray(extracted.items)) {
+      const items = extracted.items;
+      const total = items.length;
+      if (total === 0) {
+        throw new Error("Esa lista de Spotify no tiene canciones visibles.");
+      }
+
+      onProgress?.({ done: 0, total, name: extracted.name });
+
+      const BATCH_SIZE = 12;
+      const collected: Track[] = [];
+      const seen = new Set<string>();
+      let done = 0;
+
+      for (let i = 0; i < items.length; i += BATCH_SIZE) {
+        const batch = items.slice(i, i + BATCH_SIZE);
+        const batchRes = await fetch("/api/spotify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: batch }),
+        });
+
+        if (batchRes.ok && (batchRes.headers.get("content-type") ?? "").includes("json")) {
+          const batchBody = (await batchRes.json().catch(() => ({}))) as { tracks?: Track[] };
+          for (const track of batchBody.tracks ?? []) {
+            if (track?.id && !seen.has(track.id)) {
+              seen.add(track.id);
+              collected.push(track);
+            }
+          }
+        } else {
+          // Fallback directo desde el cliente si una petición concreta fallase
+          for (const item of batch) {
+            const fallback = await clientDirectSearchFallback(`${item.title} ${item.artist}`);
+            const hit = fallback.results[0];
+            if (hit && !seen.has(hit.id)) {
+              seen.add(hit.id);
+              collected.push(hit);
+            }
+          }
+        }
+
+        done = Math.min(total, i + batch.length);
+        onProgress?.({ done, total, name: extracted.name });
+      }
+
+      if (!collected.length) {
+        throw new Error("No encontré esas canciones para reproducirlas aquí.");
+      }
+
+      return {
+        name: extracted.name,
+        tracks: collected,
+        requested: total,
+      };
+    }
+  } else if (!extractRes.ok && extractType.includes("application/json")) {
+    const body = (await extractRes.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? "No se pudo importar esa playlist.");
+  }
+
+  // Fallback al endpoint en streaming (Node / Pages)
+  const response = await fetch(`/api/spotify?url=${encodeURIComponent(url)}&stream=1`);
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
     const body = (await response.json().catch(() => ({}))) as {
@@ -193,7 +271,7 @@ export async function importSpotifyPlaylistApi(
 
   if (contentType.includes("text/html")) {
     throw new Error(
-      "El servidor /api/spotify no está activo en este hosting estático. Despliega con Cloudflare Pages Functions o Node.",
+      "La API /api/spotify no está desplegada en este entorno estático. Sube también wrangler.jsonc y server/worker.ts en Cloudflare Workers.",
     );
   }
 

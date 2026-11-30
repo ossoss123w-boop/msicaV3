@@ -1007,7 +1007,9 @@
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: color-mix(in oklab, var(--color-ink) 62%, transparent);
+  background: color-mix(in oklab, var(--color-ink) 78%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 .dialog-content {
   position: fixed;
@@ -1020,6 +1022,10 @@
   overflow: auto;
   border-radius: 1.25rem;
   padding: 1.15rem;
+  background: color-mix(in oklab, var(--color-ink) 92%, var(--color-fg) 8%);
+  backdrop-filter: blur(28px) saturate(140%);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
 .dialog-head {
   display: flex;
