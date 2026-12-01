@@ -7,11 +7,17 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "start": "node server.ts",
     "build": "vite build",
+    "build:mobile": "VITE_API_BASE=https://msicav3.ossoss123w.workers.dev vite build",
+    "cap:sync": "VITE_API_BASE=https://msicav3.ossoss123w.workers.dev vite build && npx cap sync",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@capacitor/android": "^8",
+    "@capacitor/cli": "^8",
+    "@capacitor/core": "^8",
+    "@capacitor/ios": "^8",
     "@google/genai": "^2.4.0",
     "@radix-ui/react-dialog": "^1.3.1",
     "@tailwindcss/vite": "^4.3.3",

@@ -98,7 +98,7 @@ export function ensurePlayer() {
               rel: 0,
               playsinline: 1,
               iv_load_policy: 3,
-              origin: window.location.origin,
+              ...(window.location.origin.startsWith("http") ? { origin: window.location.origin } : {}),
             },
             events: {
               onReady: (event: { target: YTPlayer }) => {

@@ -1,0 +1,95 @@
+name: Build Mobile Apps (APK + iOS IPA)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install dependencies & sync Capacitor
+        run: |
+          npm ci
+          VITE_API_BASE="https://msicav3.ossoss123w.workers.dev" npm run build
+          npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p artifacts
+          cp android/app/build/outputs/apk/debug/app-debug.apk artifacts/BY-MONTA-android.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BY-MONTA-android-apk
+          path: artifacts/BY-MONTA-android.apk
+
+  ios:
+    name: Build iOS IPA (Unsigned for AltStore/Sideloadly)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies & sync Capacitor
+        run: |
+          npm ci
+          VITE_API_BASE="https://msicav3.ossoss123w.workers.dev" npm run build
+          npx cap sync ios
+
+      - name: Resolve Swift Packages & Build iOS Release App
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project ios/App/App.xcodeproj \
+            -scheme App
+          xcodebuild clean build \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p artifacts Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -r artifacts/BY-MONTA-ios-unsigned.ipa Payload
+
+      - name: Upload iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BY-MONTA-ios-ipa
+          path: artifacts/BY-MONTA-ios-unsigned.ipa

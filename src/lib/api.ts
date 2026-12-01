@@ -1,7 +1,26 @@
+import { buildApiUrl, resolveApiBase } from "./api-url";
 import { searchCatalog, TRACKS } from "./catalog";
 import type { SearchResponse, Track } from "./types";
 
 const CORS_PIPED = ["https://api.piped.private.coffee"];
+
+function getRuntimeApiBase(): string {
+  const envBase = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE;
+  const protocol = typeof window !== "undefined" ? window.location?.protocol : undefined;
+  const cap =
+    typeof window !== "undefined"
+      ? (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor
+      : undefined;
+  return resolveApiBase({
+    envBase,
+    protocol,
+    hasCapacitorNative: Boolean(cap?.isNativePlatform?.()),
+  });
+}
+
+export function apiUrl(pathOrUrl: string): string {
+  return buildApiUrl(pathOrUrl, getRuntimeApiBase());
+}
 
 async function clientDirectSearchFallback(q: string, signal?: AbortSignal): Promise<SearchResponse> {
   const results: Track[] = [];
@@ -58,7 +77,7 @@ async function clientDirectSearchFallback(q: string, signal?: AbortSignal): Prom
 
 export async function searchTracksApi(q: string, signal?: AbortSignal): Promise<SearchResponse> {
   try {
-    const response = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal });
+    const response = await fetch(apiUrl(`/api/search?q=${encodeURIComponent(q)}`), { signal });
     const contentType = response.headers.get("content-type") ?? "";
     if (!response.ok) {
       if (contentType.includes("json")) {
@@ -82,7 +101,7 @@ export async function searchTracksApi(q: string, signal?: AbortSignal): Promise<
 
 export async function fetchDiscoverTracks(signal?: AbortSignal): Promise<Track[]> {
   try {
-    const response = await fetch("/api/discover", { signal });
+    const response = await fetch(apiUrl("/api/discover"), { signal });
     const contentType = response.headers.get("content-type") ?? "";
     if (response.ok && contentType.includes("json")) {
       const data = (await response.json()) as { tracks?: Track[] };
@@ -113,12 +132,12 @@ export async function resolveNativeStreamApi(
       artist: track.artist,
       duration: String(Math.max(0, Math.round(track.duration || 0))),
     });
-    const res = await fetch(`/api/stream/resolve?${params.toString()}`, { signal });
+    const res = await fetch(apiUrl(`/api/stream/resolve?${params.toString()}`), { signal });
     const ct = res.headers.get("content-type") ?? "";
     if (!res.ok || !ct.includes("json")) return null;
     const body = (await res.json()) as { url?: string | null; kind?: ResolvedStreamKind | null; source?: string };
     if (!body?.url || !body?.kind) return null;
-    return { url: body.url, kind: body.kind, source: body.source };
+    return { url: apiUrl(body.url), kind: body.kind, source: body.source };
   } catch {
     return null;
   }
@@ -140,7 +159,7 @@ export async function importSpotifyPlaylistApi(
   url: string,
   onProgress?: (progress: SpotifyImportProgress) => void,
 ): Promise<{ name: string; tracks: Track[]; requested: number }> {
-  const extractRes = await fetch(`/api/spotify?url=${encodeURIComponent(url)}&mode=extract`);
+  const extractRes = await fetch(apiUrl(`/api/spotify?url=${encodeURIComponent(url)}&mode=extract`));
   const extractType = extractRes.headers.get("content-type") ?? "";
 
   if (extractType.includes("text/html")) {
@@ -173,7 +192,7 @@ export async function importSpotifyPlaylistApi(
 
       for (let i = 0; i < items.length; i += BATCH_SIZE) {
         const batch = items.slice(i, i + BATCH_SIZE);
-        const batchRes = await fetch("/api/spotify", {
+        const batchRes = await fetch(apiUrl("/api/spotify"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ items: batch }),
@@ -219,7 +238,7 @@ export async function importSpotifyPlaylistApi(
   }
 
   // Fallback al endpoint en streaming (Node / Pages)
-  const response = await fetch(`/api/spotify?url=${encodeURIComponent(url)}&stream=1`);
+  const response = await fetch(apiUrl(`/api/spotify?url=${encodeURIComponent(url)}&stream=1`));
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
     const body = (await response.json().catch(() => ({}))) as {

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BY MONTA</string>
+    <string name="title_activity_main">BY MONTA</string>
+    <string name="package_name">com.bymonta.app</string>
+    <string name="custom_url_scheme">com.bymonta.app</string>
+</resources>

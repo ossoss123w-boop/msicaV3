@@ -18,17 +18,41 @@ interface WorkerEnv {
   };
 }
 
+const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Range",
+  "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type",
+};
+
+function withCors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [key, val] of Object.entries(CORS_HEADERS)) {
+    headers.set(key, val);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...CORS_HEADERS,
     },
   });
 }
 
 async function handleApiRequest(request: Request): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
   const url = new URL(request.url);
   const path = url.pathname;
 
@@ -74,7 +98,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
       return jsonResponse({ error: "Parámetro de pista requerido." }, 400);
     }
     try {
-      return await proxyYouTubeAudioResponse(yt, request.headers.get("range"));
+      return withCors(await proxyYouTubeAudioResponse(yt, request.headers.get("range")));
     } catch {
       return jsonResponse({ error: "Error de transmisión." }, 502);
     }
@@ -177,6 +201,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
         headers: {
           "Content-Type": "application/x-ndjson; charset=utf-8",
           "Cache-Control": "no-cache",
+          ...CORS_HEADERS,
         },
       });
     }
