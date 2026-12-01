@@ -25,6 +25,7 @@ import {
   computePrevAction,
   isIOSUserAgent,
   isNativeAudioTrack,
+  isStrictClientTrackMatch,
   needsNativeStreamResolution,
   shouldIgnoreBackgroundPause,
   shuffleQueuePreservingCurrent,
@@ -46,13 +47,19 @@ import {
 } from "./youtube";
 
 let ticker = 0;
+let ytTickCount = 0;
 let sessionReady = false;
+let lastMetadataKey = "";
 let holdPauseUntil = 0;
 let lastHiddenAt = 0;
 let userPaused = false;
 let bgResumeAttempts = 0;
 let bgResumeTimers: number[] = [];
+let nativeBgResumeTimers: number[] = [];
+let nativePauseCheckTimer = 0;
+let ytBgWatchdogTimer = 0;
 let prefetchTimer = 0;
+let prefetchSecondTimer = 0;
 let activeEngine: "native" | "youtube" = "native";
 let loadedNativeTrackId: string | null = null;
 let armSerial = 0;
@@ -87,6 +94,18 @@ function clearBgResumeTimers() {
     window.clearTimeout(timer);
   }
   bgResumeTimers = [];
+  for (const timer of nativeBgResumeTimers) {
+    window.clearTimeout(timer);
+  }
+  nativeBgResumeTimers = [];
+  if (nativePauseCheckTimer) {
+    window.clearTimeout(nativePauseCheckTimer);
+    nativePauseCheckTimer = 0;
+  }
+  if (ytBgWatchdogTimer) {
+    window.clearInterval(ytBgWatchdogTimer);
+    ytBgWatchdogTimer = 0;
+  }
 }
 
 function getCachedResolvedStream(track: Track): ResolvedStreamInfo | null {
@@ -130,15 +149,66 @@ function primeIfNeeded(track: Track | null) {
 function prefetchNextStream() {
   if (typeof window === "undefined") return;
   window.clearTimeout(prefetchTimer);
-  prefetchTimer = window.setTimeout(() => {
+  window.clearTimeout(prefetchSecondTimer);
+
+  const enqueuePrefetch = (offsetSteps: number) => {
     const { queue, index, repeat } = usePlayer.getState();
-    const decision = computeNextIndex(index, queue.length, repeat);
-    if (decision.action !== "play") return;
-    const nextTrack = queue[decision.nextIndex];
-    if (!nextTrack || !needsNativeStreamResolution(nextTrack)) return;
-    if (getCachedResolvedStream(nextTrack)) return;
-    void resolveAndCacheStream(nextTrack);
-  }, 1500);
+    let cursor = index;
+    for (let step = 0; step < offsetSteps; step += 1) {
+      const decision = computeNextIndex(cursor, queue.length, repeat);
+      if (decision.action !== "play") return;
+      cursor = decision.nextIndex;
+    }
+    const targetTrack = queue[cursor];
+    if (!targetTrack || !needsNativeStreamResolution(targetTrack)) return;
+    if (getCachedResolvedStream(targetTrack)) return;
+    void resolveAndCacheStream(targetTrack);
+  };
+
+  prefetchTimer = window.setTimeout(() => enqueuePrefetch(1), 250);
+  prefetchSecondTimer = window.setTimeout(() => enqueuePrefetch(2), 1200);
+}
+
+function scheduleNativeBgResume(trackId: string) {
+  if (typeof window === "undefined") return;
+  for (const timer of nativeBgResumeTimers) {
+    window.clearTimeout(timer);
+  }
+  nativeBgResumeTimers = [];
+
+  const attemptResume = () => {
+    if (activeEngine !== "native" || userPaused || !usePlayer.getState().playing) return;
+    if (currentTrack()?.id !== trackId || loadedNativeTrackId !== trackId) return;
+    void playNativeAudio().catch(() => undefined);
+  };
+
+  attemptResume();
+  for (const delay of [150, 600, 1500, 3500]) {
+    const id = window.setTimeout(attemptResume, delay);
+    nativeBgResumeTimers.push(id);
+  }
+}
+
+function ensureYtBgWatchdog() {
+  if (typeof window === "undefined" || isIOS()) return;
+  if (ytBgWatchdogTimer) return;
+  ytBgWatchdogTimer = window.setInterval(() => {
+    if (activeEngine !== "youtube" || userPaused || !usePlayer.getState().playing) {
+      if (ytBgWatchdogTimer) {
+        window.clearInterval(ytBgWatchdogTimer);
+        ytBgWatchdogTimer = 0;
+      }
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden) {
+      const state = getPlayerState();
+      if (state !== 1 && state !== 3) {
+        playVideo();
+        maybeStartKeepalive();
+      }
+      syncSession(currentTrack(), true, true);
+    }
+  }, 2500);
 }
 
 function scheduleYoutubeBgResume() {
@@ -146,6 +216,7 @@ function scheduleYoutubeBgResume() {
   clearBgResumeTimers();
   playVideo();
   maybeStartKeepalive();
+  ensureYtBgWatchdog();
   const delays = isIOS() ? [120, 450] : [100, 300, 700, 1400];
   for (const delay of delays) {
     const id = window.setTimeout(() => {
@@ -166,19 +237,24 @@ function syncBodyPlaybackState(playing: boolean, track: Track | null) {
   document.body.dataset.backgroundAudio = track ? "active" : "idle";
 }
 
-function syncSession(track: Track | null, playing: boolean) {
+function syncSession(track: Track | null, playing: boolean, forceMetadata = false) {
   syncBodyPlaybackState(playing, track);
   if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
   if (!track) {
+    lastMetadataKey = "";
     navigator.mediaSession.playbackState = "none";
     return;
   }
-  navigator.mediaSession.metadata = new MediaMetadata({
-    title: track.title,
-    artist: track.artist,
-    album: BRAND.name,
-    artwork: sessionArtwork(track),
-  });
+  const metadataKey = `${track.id}::${track.artworkUrl ?? ""}`;
+  if (forceMetadata || metadataKey !== lastMetadataKey) {
+    lastMetadataKey = metadataKey;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: track.title,
+      artist: track.artist,
+      album: BRAND.name,
+      artwork: sessionArtwork(track),
+    });
+  }
   navigator.mediaSession.playbackState = playing ? "playing" : "paused";
 }
 
@@ -200,9 +276,14 @@ function stopTicker() {
 
 function startYoutubeTicker() {
   stopTicker();
+  ytTickCount = 0;
   ticker = window.setInterval(() => {
     if (activeEngine !== "youtube") return;
     if (getPlayerState() !== 1) return;
+    ytTickCount += 1;
+    if (ytTickCount % 5 === 0) {
+      syncSession(currentTrack(), true, true);
+    }
     const times = readTimes();
     const prevState = usePlayer.getState();
     const duration = times.duration || prevState.duration;
@@ -249,11 +330,19 @@ async function arm(track: Track) {
     stopTicker();
     stopBgKeepalive();
     pauseVideo();
-    syncSession(track, true);
+    syncSession(track, true, true);
     const { volume, muted } = usePrefs.getState();
     await loadAndPlayNativeAudio(direct.url, direct.kind);
     if (serial !== armSerial) return;
     setNativeAudioVolume(muted ? 0 : volume);
+    syncSession(track, true, true);
+    if (typeof window !== "undefined") {
+      window.setTimeout(() => {
+        if (serial === armSerial && !userPaused && currentTrack()?.id === track.id) {
+          syncSession(track, true, true);
+        }
+      }, 350);
+    }
     prefetchNextStream();
     return;
   }
@@ -270,12 +359,20 @@ async function arm(track: Track) {
     stopTicker();
     stopBgKeepalive();
     pauseVideo();
-    syncSession(track, true);
+    syncSession(track, true, true);
     const { volume, muted } = usePrefs.getState();
     try {
       await loadAndPlayNativeAudio(resolved.url, resolved.kind);
       if (serial !== armSerial) return;
       setNativeAudioVolume(muted ? 0 : volume);
+      syncSession(track, true, true);
+      if (typeof window !== "undefined") {
+        window.setTimeout(() => {
+          if (serial === armSerial && !userPaused && currentTrack()?.id === track.id) {
+            syncSession(track, true, true);
+          }
+        }, 350);
+      }
       prefetchNextStream();
       return;
     } catch {
@@ -295,11 +392,12 @@ async function arm(track: Track) {
   activeEngine = "youtube";
   loadedNativeTrackId = null;
   pauseNativeAudio();
-  syncSession(track, true);
+  syncSession(track, true, true);
   maybeStartKeepalive();
   await ensurePlayer();
   if (serial !== armSerial) return;
   loadAndPlay(track.id);
+  ensureYtBgWatchdog();
   prefetchNextStream();
 }
 
@@ -322,6 +420,8 @@ export async function playTrack(track: Track, queue?: Track[], options?: { dj?: 
   try {
     await arm(track);
   } catch (err) {
+    if (currentTrack()?.id !== track.id) return;
+    clearBgResumeTimers();
     stopBgKeepalive();
     usePlayer.setState({
       playing: false,
@@ -349,6 +449,8 @@ export async function playIndex(index: number) {
   try {
     await arm(track);
   } catch (err) {
+    if (currentTrack()?.id !== track.id) return;
+    clearBgResumeTimers();
     stopBgKeepalive();
     usePlayer.setState({
       playing: false,
@@ -572,7 +674,7 @@ function onEnded() {
 export function installMediaSession() {
   if (sessionReady || typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
   sessionReady = true;
-  const bind = (action: MediaSessionAction, run: MediaSessionActionHandler) => {
+  const bind = (action: MediaSessionAction, run: MediaSessionActionHandler | null) => {
     try {
       navigator.mediaSession.setActionHandler(action, run);
     } catch {
@@ -593,6 +695,9 @@ export function installMediaSession() {
   bind("seekto", (details) => {
     if (typeof details.seekTime === "number") seek(details.seekTime);
   });
+  // Clear 10s jump handlers so iOS/Android lock screens always show Previous / Next track buttons
+  bind("seekbackward", null);
+  bind("seekforward", null);
 }
 
 if (typeof document !== "undefined") {
@@ -600,9 +705,11 @@ if (typeof document !== "undefined") {
     lastHiddenAt = Date.now();
     const track = currentTrack();
     if (!usePlayer.getState().playing || userPaused || !track) return;
-    syncSession(track, true);
+    syncSession(track, true, true);
     if (activeEngine === "native") {
-      void playNativeAudio().catch(() => undefined);
+      if (loadedNativeTrackId === track.id) {
+        scheduleNativeBgResume(track.id);
+      }
     } else {
       scheduleYoutubeBgResume();
     }
@@ -615,7 +722,7 @@ if (typeof document !== "undefined") {
     }
     const track = currentTrack();
     if (!usePlayer.getState().playing || userPaused || !track) return;
-    syncSession(track, true);
+    syncSession(track, true, true);
     if (activeEngine === "youtube" && getPlayerState() !== 1) {
       playVideo();
       maybeStartKeepalive();
@@ -634,25 +741,43 @@ setNativeAudioHooks({
   onPlay: () => {
     if (activeEngine !== "native") return;
     userPaused = false;
+    clearBgResumeTimers();
+    stopBgKeepalive();
     const track = currentTrack();
     usePlayer.setState({ playing: true, error: null });
     syncSession(track, true);
   },
   onPause: () => {
     if (activeEngine !== "native") return;
-    if (
-      shouldIgnoreBackgroundPause({
-        userPaused,
-        isHidden: typeof document !== "undefined" && document.hidden,
-        holdActive: Date.now() < holdPauseUntil,
-        recentlyHidden: Date.now() - lastHiddenAt < 2500,
-      })
-    ) {
-      void playNativeAudio().catch(() => undefined);
+    if (userPaused) {
+      usePlayer.setState({ playing: false });
+      syncSession(currentTrack(), false);
       return;
     }
-    usePlayer.setState({ playing: false });
-    syncSession(currentTrack(), false);
+    const trackAtPause = currentTrack();
+    if (nativePauseCheckTimer) {
+      window.clearTimeout(nativePauseCheckTimer);
+    }
+    nativePauseCheckTimer = window.setTimeout(() => {
+      nativePauseCheckTimer = 0;
+      if (activeEngine !== "native") return;
+      const track = currentTrack();
+      if (!track || !trackAtPause || track.id !== trackAtPause.id || loadedNativeTrackId !== track.id) return;
+      if (
+        shouldIgnoreBackgroundPause({
+          userPaused,
+          isHidden: typeof document !== "undefined" && document.hidden,
+          holdActive: Date.now() < holdPauseUntil,
+          recentlyHidden: Date.now() - lastHiddenAt < 2500,
+        })
+      ) {
+        scheduleNativeBgResume(track.id);
+        syncSession(track, true, true);
+        return;
+      }
+      usePlayer.setState({ playing: false });
+      syncSession(track, false);
+    }, 120);
   },
   onEnded: () => {
     if (activeEngine !== "native") return;
@@ -666,6 +791,10 @@ setNativeAudioHooks({
     usePlayer.setState({ progress, duration: resolvedDuration });
     publishPosition(progress, resolvedDuration);
   },
+  onStall: () => {
+    if (activeEngine !== "native" || userPaused || !usePlayer.getState().playing) return;
+    void playNativeAudio().catch(() => undefined);
+  },
   onError: (message) => {
     if (activeEngine !== "native") return;
     const track = currentTrack();
@@ -673,9 +802,14 @@ setNativeAudioHooks({
       resolvedStreamCache.delete(track.id);
       loadedNativeTrackId = null;
       activeEngine = "youtube";
-      syncSession(track, true);
+      syncSession(track, true, true);
       maybeStartKeepalive();
-      void ensurePlayer().then(() => loadAndPlay(track.id));
+      void ensurePlayer().then(() => {
+        if (activeEngine === "youtube" && currentTrack()?.id === track.id) {
+          loadAndPlay(track.id);
+          ensureYtBgWatchdog();
+        }
+      });
       return;
     }
     usePlayer.setState({ playing: false, error: message });
@@ -685,7 +819,10 @@ setNativeAudioHooks({
 
 setPlayerHooks({
   onState: (code) => {
-    if (activeEngine !== "youtube") return;
+    if (activeEngine !== "youtube") {
+      if (code === 1) pauseVideo();
+      return;
+    }
     const track = currentTrack();
     if (code === 1) {
       userPaused = false;
@@ -694,7 +831,8 @@ setPlayerHooks({
       usePlayer.setState({ playing: true, error: null });
       startYoutubeTicker();
       maybeStartKeepalive();
-      syncSession(track, true);
+      ensureYtBgWatchdog();
+      syncSession(track, true, true);
       return;
     }
     if (code === 2) {
@@ -706,10 +844,16 @@ setPlayerHooks({
           holdActive: Date.now() < holdPauseUntil,
           recentlyHidden: Date.now() - lastHiddenAt < 2500,
         });
-      if (ignore && bgResumeAttempts < 6) {
-        bgResumeAttempts += 1;
-        scheduleYoutubeBgResume();
-        syncSession(track, true);
+      if (ignore) {
+        if (bgResumeAttempts < 6) {
+          bgResumeAttempts += 1;
+          scheduleYoutubeBgResume();
+        } else {
+          playVideo();
+          maybeStartKeepalive();
+          ensureYtBgWatchdog();
+        }
+        syncSession(track, true, true);
         return;
       }
       clearBgResumeTimers();
@@ -730,17 +874,26 @@ setPlayerHooks({
       const attempts = recoveryCounts.get(slotKey) ?? 0;
       if (attempts < 3) {
         recoveryCounts.set(slotKey, attempts + 1);
-        const q = attempts === 0 ? `${track.title} ${track.artist} lyrics` : `${track.title} ${track.artist} audio`;
+        const q = attempts === 0 ? `${track.title} ${track.artist}` : `${track.title} ${track.artist} audio`;
         void searchTracksApi(q)
           .then((res) => {
-            const alt = res.results.find((item) => !unembeddableIds.has(item.id));
+            if (currentTrack()?.id !== track.id) return;
+            const alt = res.results.find(
+              (item) => !unembeddableIds.has(item.id) && isStrictClientTrackMatch(track, item),
+            );
             if (!alt) throw new Error("no-alt");
             const { queue, index, dj } = usePlayer.getState();
             const nextQueue = [...queue];
-            nextQueue[index] = { ...alt, title: track.title, artist: track.artist };
+            nextQueue[index] = {
+              ...alt,
+              title: track.title,
+              artist: track.artist,
+              artworkUrl: alt.artworkUrl ?? track.artworkUrl,
+            };
             void playTrack(nextQueue[index] as Track, nextQueue, { dj });
           })
           .catch(() => {
+            if (currentTrack()?.id !== track.id) return;
             clearBgResumeTimers();
             stopTicker();
             stopBgKeepalive();

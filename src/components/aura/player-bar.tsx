@@ -45,7 +45,11 @@ export function PlayerBar() {
     <footer className="player-bar glass">
       <div className="player-grid">
         <div className="player-meta">
-          {track ? <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} /> : <span className="cover-fallback" />}
+          {track ? (
+            <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+          ) : (
+            <img className="cover-fallback" src="/pwa-192x192.png?v=3" alt="" />
+          )}
           <div className="player-copy">
             <strong>{track ? track.title : "Elige una canción"}</strong>
             <span>

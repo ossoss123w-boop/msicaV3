@@ -9,6 +9,7 @@ import {
   formatTime,
   isIOSUserAgent,
   isNativeAudioTrack,
+  isStrictClientTrackMatch,
   needsNativeStreamResolution,
   shouldIgnoreBackgroundPause,
   shouldUseNativeHls,
@@ -171,5 +172,22 @@ test("needsNativeStreamResolution skips local files and direct HTTPS Audius stre
   );
   assert.equal(needsNativeStreamResolution({ id: "4NRXx6U8ABQ", title: "Blinding Lights", artist: "The Weeknd", duration: 200, engine: "youtube" }), true);
 });
+
+test("isStrictClientTrackMatch rejects unrelated tracks and speed-up remixes", () => {
+  const target: Track = { id: "2ekNVkzG3q4", title: "Freestyle", artist: "Beny Jr", duration: 162, engine: "youtube" };
+  assert.equal(
+    isStrictClientTrackMatch(target, { id: "other1", title: "Mariachi", artist: "Beny Jr", duration: 160, engine: "youtube" }),
+    false,
+  );
+  assert.equal(
+    isStrictClientTrackMatch(target, { id: "other2", title: "Freestyle speed up", artist: "Beny Jr", duration: 138, engine: "youtube" }),
+    false,
+  );
+  assert.equal(
+    isStrictClientTrackMatch(target, { id: "other3", title: "Freestyle", artist: "Beny Jr", duration: 160, engine: "youtube" }),
+    true,
+  );
+});
+
 
 

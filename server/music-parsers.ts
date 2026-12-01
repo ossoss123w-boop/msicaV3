@@ -462,7 +462,42 @@ const SMALL_CAPS_MAP: Record<string, string> = {
 };
 
 const VARIANT_RE =
-  /\b(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|remix|live|edit|flip|mashup|bootleg|remake|intro|outro|bpm|acapella|extended|rework|8 bit|8bit)\b/i;
+  /\b(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|speed up|remix|rmx|live|edit|flip|mashup|mash|blend|bootleg|remake|intro|outro|bpm|acapella|extended|rework|8 bit|8bit|lofi|lo fi|type beat|snippet|teaser|adelanto|previo|pitched|chipmunk|bass boosted|dj mix)\b/i;
+
+const QUERY_STOPWORDS = new Set(["de", "del", "el", "la", "los", "las", "con", "ft", "feat", "featuring", "by", "vs", "por", "y", "a", "en"]);
+const TITLE_NOISE_ALLOWED = new Set([
+  "jr",
+  "junior",
+  "el",
+  "la",
+  "los",
+  "las",
+  "de",
+  "del",
+  "y",
+  "a",
+  "en",
+  "the",
+  "ft",
+  "feat",
+  "con",
+  "official",
+  "oficial",
+  "audio",
+  "video",
+  "letra",
+  "lyrics",
+  "hd",
+  "4k",
+  "explicit",
+  "prod",
+]);
+const EMOJI_OR_SPAM_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]|\.(mp3|wav|m4a|flac)\b|@\w+|\bprod\.?\b/iu;
+
+const TOKEN_ALIASES: Record<string, string> = {
+  junior: "jr",
+  benny: "beny",
+};
 
 export function foldText(value: string): string {
   const mapped = Array.from(value, (ch) => SMALL_CAPS_MAP[ch] ?? ch).join("");
@@ -476,6 +511,25 @@ export function foldText(value: string): string {
     .trim();
 }
 
+function normalizeWord(word: string): string {
+  return TOKEN_ALIASES[word] ?? word;
+}
+
+function tokenizeFoldedWords(value: string): string[] {
+  return foldText(value)
+    .split(" ")
+    .filter(Boolean)
+    .map(normalizeWord);
+}
+
+export function stripFeatTag(value: string): string {
+  return cleanTitle(value)
+    .replace(/\s*[([][^)\]]*\b(ft\.?|feat\.?|featuring|con|prod\.?)\b[^)\]]*[)\]]/gi, "")
+    .replace(/\s+\b(ft\.?|feat\.?|featuring)\b\s+.*$/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 export function isUnwantedVariant(targetTitle: string, candidateTitle: string, candidateArtist = ""): boolean {
   const foldedTarget = foldText(targetTitle);
   if (VARIANT_RE.test(foldedTarget)) return false;
@@ -486,11 +540,114 @@ export function isUnwantedVariant(targetTitle: string, candidateTitle: string, c
   return false;
 }
 
+const GENERIC_UPLOADER_RE = /^(youtube|youtube music|soundcloud|desconocido|various artists|topic)$/i;
+
+/**
+ * Verifies with high confidence that a candidate audio stream (e.g. SoundCloud)
+ * is genuinely the exact same song & artist as the target track — never a different
+ * song, mashup, speed-up, or unrelated cover.
+ */
+export function isStrictTrackMatch(
+  target: SpotifyTrackInput,
+  candidate: Track,
+  options?: { requireArtist?: boolean },
+): boolean {
+  if (isUnwantedVariant(target.title, candidate.title, candidate.artist)) {
+    return false;
+  }
+
+  if (target.durationSec && target.durationSec > 0 && candidate.duration > 0) {
+    const maxDiff = Math.min(14, Math.max(8, Math.round(target.durationSec * 0.08)));
+    if (Math.abs(target.durationSec - candidate.duration) > maxDiff) {
+      return false;
+    }
+  }
+
+  const strippedTarget = stripFeatTag(target.title);
+  const strippedCand = stripFeatTag(candidate.title);
+  const targetTitleWords = tokenizeFoldedWords(strippedTarget);
+  const candTitleWords = tokenizeFoldedWords(strippedCand);
+  const candArtistWords = tokenizeFoldedWords(candidate.artist);
+  const targetArtistWords = tokenizeFoldedWords(target.artist);
+
+  if (targetTitleWords.length === 0 || candTitleWords.length === 0) return false;
+
+  const candCombinedSet = new Set([...candTitleWords, ...candArtistWords]);
+  const candTitleSet = new Set(candTitleWords);
+  const targetArtistSet = new Set(targetArtistWords);
+
+  // Separate distinctive title words from artist words (in case target.title already includes "Beny Jr - Fotos")
+  const coreTitleWords = targetTitleWords.filter(
+    (w) => !QUERY_STOPWORDS.has(w) && (!targetArtistSet.has(w) || w.length >= 3),
+  );
+  const titleWordsToCheck = coreTitleWords.length > 0 ? coreTitleWords : targetTitleWords;
+
+  // Every meaningful word of the song title MUST exist in the candidate title
+  // (or candidate title/artist combined when candidate uses "Artist - Song").
+  let titleWordHits = 0;
+  for (const w of titleWordsToCheck) {
+    const inTitle = candTitleSet.has(w) || (w.length >= 4 && candTitleWords.some((cw) => cw.startsWith(w) || w.startsWith(cw)));
+    if (inTitle) {
+      titleWordHits += 1;
+    } else {
+      return false;
+    }
+  }
+  if (titleWordHits === 0) return false;
+
+  // Reject candidates whose title introduces extra unrelated song words (e.g. "Revolver Freestyle" when target is "Freestyle",
+  // or "Mariachi Freestyle" / "Freestyle X" / different song mashups).
+  const targetTitleAndArtist = new Set([...targetTitleWords, ...targetArtistWords, ...TITLE_NOISE_ALLOWED]);
+  const foreignCandWords = candTitleWords.filter((w) => w.length >= 2 && !targetTitleAndArtist.has(w));
+  if (foreignCandWords.length > 0) {
+    // Allow at most 1 short extra word ONLY if candidate title clearly contains the full target title and target had >= 2 words
+    if (titleWordsToCheck.length < 2 || foreignCandWords.length > 1) {
+      return false;
+    }
+  }
+
+  // Artist check: when target.artist is a real artist name, require artist alignment
+  const needArtist = options?.requireArtist !== false && target.artist.trim().length > 0 && !GENERIC_UPLOADER_RE.test(target.artist.trim());
+  if (needArtist) {
+    const significantArtistWords = targetArtistWords.filter((w) => w.length >= 2 && !QUERY_STOPWORDS.has(w));
+    if (significantArtistWords.length > 0) {
+      const artistMatches = significantArtistWords.some(
+        (w) =>
+          candCombinedSet.has(w) ||
+          (w.length >= 4 && [...candCombinedSet].some((cw) => cw.includes(w) || w.includes(cw))),
+      );
+      if (!artistMatches) {
+        // Fallback for fan-uploaded YouTube videos titled "Song - RealArtist" or "Song RealArtist" where target.artist is a fan channel name:
+        // require all meaningful tokens in candidate, close duration (<=10s), and either explicit " - " split or >= 3 tokens.
+        const hasTitleSplit = /\s+[-–—]\s+/.test(target.title);
+        const allTargetTitleInCand = targetTitleWords
+          .filter((w) => !QUERY_STOPWORDS.has(w))
+          .every((w) => candCombinedSet.has(w));
+        const tightDurationMatch =
+          Boolean(target.durationSec) &&
+          candidate.duration > 0 &&
+          Math.abs((target.durationSec ?? 0) - candidate.duration) <= 10;
+        if (
+          !(
+            allTargetTitleInCand &&
+            tightDurationMatch &&
+            ((hasTitleSplit && targetTitleWords.length >= 2) || targetTitleWords.length >= 3)
+          )
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
 export function scoreTrackCandidate(target: SpotifyTrackInput, candidate: Track): number {
-  const wantedTitle = foldText(target.title);
-  const wantedArtist = foldText(target.artist);
-  const candTitle = foldText(candidate.title);
-  const candArtist = foldText(candidate.artist);
+  const wantedTitle = tokenizeFoldedWords(target.title).join(" ");
+  const wantedArtist = tokenizeFoldedWords(target.artist).join(" ");
+  const candTitle = tokenizeFoldedWords(candidate.title).join(" ");
+  const candArtist = tokenizeFoldedWords(candidate.artist).join(" ");
   let score = 0;
 
   if (candTitle === wantedTitle) score += 55;
@@ -537,4 +694,154 @@ export function pickBestMatch(target: SpotifyTrackInput, candidates: Track[]): T
 
   return best ?? candidates[0] ?? null;
 }
+
+export type SearchPoolSource = "ytMusic" | "ytHtml" | "sc";
+
+function tokenizeSearchQuery(query: string): string[] {
+  const all = tokenizeFoldedWords(query);
+  const meaningful = all.filter((token) => !QUERY_STOPWORDS.has(token) && token.length >= 2);
+  if (meaningful.length > 0) return Array.from(new Set(meaningful));
+  return Array.from(new Set(all));
+}
+
+export function scoreSearchCandidate(
+  query: string,
+  track: Track,
+  source: SearchPoolSource,
+  posInSource: number,
+): number {
+  const tokens = tokenizeSearchQuery(query);
+  if (tokens.length === 0) return 0;
+
+  const foldedQuery = tokens.join(" ");
+  const titleWords = tokenizeFoldedWords(track.title);
+  const artistWords = tokenizeFoldedWords(track.artist);
+  const titleFold = titleWords.join(" ");
+  const artistFold = artistWords.join(" ");
+  const combinedFold = `${titleFold} ${artistFold}`.trim();
+
+  const titleWordSet = new Set(titleWords);
+  const combinedWordSet = new Set([...titleWords, ...artistWords]);
+  const combinedWordList = Array.from(combinedWordSet);
+  const tokenSet = new Set(tokens);
+  const artistWordSet = new Set(artistWords);
+
+  let tokenMatchSum = 0;
+  let exactWordHits = 0;
+  let titleWordHits = 0;
+
+  for (const token of tokens) {
+    if (titleWordSet.has(token)) {
+      titleWordHits += 1;
+    } else if (token.length >= 3 && titleWords.some((w) => w.startsWith(token) || token.startsWith(w))) {
+      titleWordHits += 0.75;
+    }
+
+    if (combinedWordSet.has(token)) {
+      exactWordHits += 1;
+      tokenMatchSum += 1;
+    } else if (
+      combinedFold.includes(token) ||
+      (token.length >= 3 && combinedWordList.some((w) => w.startsWith(token) || token.startsWith(w)))
+    ) {
+      tokenMatchSum += 0.75;
+    }
+  }
+
+  const coverage = tokenMatchSum / tokens.length;
+  let score = 0;
+
+  if (coverage >= 0.99) {
+    score += 260;
+    if (exactWordHits === tokens.length) score += 40;
+  } else if (coverage > 0) {
+    score += Math.round(coverage * 110);
+  } else {
+    score -= 120;
+  }
+
+  if (tokens.length >= 2 && coverage < 0.99 && titleWordHits === 0) {
+    score -= 90;
+  }
+
+  if (
+    titleFold === foldedQuery ||
+    combinedFold === foldedQuery ||
+    `${artistFold} ${titleFold}`.trim() === foldedQuery
+  ) {
+    score += 85;
+  } else if (artistFold === foldedQuery) {
+    score += source === "ytMusic" ? 65 : 30;
+  }
+
+  if (titleWordHits > 0) {
+    const extraTitleWords = titleWords.filter(
+      (w) => !tokenSet.has(w) && !artistWordSet.has(w) && !TITLE_NOISE_ALLOWED.has(w),
+    );
+    if (extraTitleWords.length === 0) {
+      score += 75;
+    } else {
+      score += Math.max(8, 46 - extraTitleWords.length * 10);
+    }
+  }
+
+  if (source === "ytMusic") {
+    score += 32 + Math.max(0, 18 - posInSource);
+  } else if (source === "ytHtml") {
+    score += 18 + Math.max(0, 14 - posInSource * 1.5);
+  } else {
+    score += 16 + Math.max(0, 10 - posInSource);
+  }
+
+  if (isUnwantedVariant(query, track.title, track.artist)) {
+    score -= 115;
+  }
+
+  if (EMOJI_OR_SPAM_RE.test(track.title)) {
+    score -= 35;
+  }
+
+  if (track.duration > 0 && track.duration < 50) {
+    score -= 45;
+  }
+
+  return score;
+}
+
+export function rankSearchResults(
+  query: string,
+  pools: {
+    ytMusic: Track[];
+    ytHtml: Track[];
+    sc: Track[];
+  },
+  limit = 24,
+): Track[] {
+  const seen = new Set<string>();
+  const scored: Array<{ track: Track; score: number; order: number }> = [];
+  let order = 0;
+
+  const pushPool = (list: Track[], source: SearchPoolSource) => {
+    for (let i = 0; i < list.length; i += 1) {
+      const track = list[i];
+      if (!track?.id || seen.has(track.id)) continue;
+      if (track.duration > 0 && (track.duration < 30 || track.duration > 900)) continue;
+      if (/#shorts/i.test(track.title)) continue;
+      seen.add(track.id);
+      scored.push({
+        track,
+        score: scoreSearchCandidate(query, track, source, i),
+        order: order++,
+      });
+    }
+  };
+
+  pushPool(pools.ytMusic, "ytMusic");
+  pushPool(pools.ytHtml, "ytHtml");
+  pushPool(pools.sc, "sc");
+
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  return scored.slice(0, limit).map((item) => item.track);
+}
+
 

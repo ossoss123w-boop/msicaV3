@@ -162,4 +162,57 @@ export function needsNativeStreamResolution(track: Track | null | undefined): bo
   return true;
 }
 
+const CLIENT_VARIANT_RE =
+  /\b(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|speed up|remix|rmx|live|edit|flip|mashup|mash|blend|bootleg|remake|intro|outro|bpm|acapella|extended|rework|8 bit|8bit|lofi|lo fi|type beat|snippet|teaser|adelanto|previo|pitched|chipmunk|bass boosted|dj mix)\b/i;
+
+function foldClientText(value: string): string {
+  return value
+    .normalize("NFKC")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isStrictClientTrackMatch(target: Track, candidate: Track): boolean {
+  if (!candidate.id || candidate.id === target.id) return false;
+  const targetFold = foldClientText(target.title);
+  const candTitleFold = foldClientText(candidate.title);
+  const candArtistFold = foldClientText(candidate.artist);
+
+  if (!CLIENT_VARIANT_RE.test(targetFold)) {
+    if (CLIENT_VARIANT_RE.test(candTitleFold) || CLIENT_VARIANT_RE.test(candArtistFold)) {
+      return false;
+    }
+  }
+
+  if (target.duration > 0 && candidate.duration > 0) {
+    const maxDiff = Math.min(18, Math.max(8, Math.round(target.duration * 0.1)));
+    if (Math.abs(target.duration - candidate.duration) > maxDiff) {
+      return false;
+    }
+  }
+
+  const stop = new Set(["de", "del", "el", "la", "los", "las", "con", "ft", "feat", "featuring", "by", "vs", "y", "a", "en"]);
+  const titleWords = targetFold.split(" ").filter((w) => w.length >= 2 && !stop.has(w));
+  if (titleWords.length === 0) return false;
+
+  const candTitleSet = new Set(candTitleFold.split(" ").filter(Boolean));
+  if (!titleWords.every((w) => candTitleSet.has(w))) return false;
+
+  const targetArtistFold = foldClientText(target.artist);
+  if (targetArtistFold && !/^(youtube|youtube music|soundcloud|desconocido)$/.test(targetArtistFold)) {
+    const artistWords = targetArtistFold.split(" ").filter((w) => w.length >= 2 && !stop.has(w));
+    const combined = `${candTitleFold} ${candArtistFold}`;
+    if (artistWords.length > 0 && !artistWords.some((w) => combined.includes(w))) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+
 

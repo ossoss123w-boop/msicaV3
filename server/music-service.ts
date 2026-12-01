@@ -7,6 +7,7 @@ import {
   parseYouTubeHtmlSearch,
   parseYouTubeMusicSearch,
   pickBestMatch,
+  rankSearchResults,
   splitCredit,
   takeUniqueTracks,
   type SpotifyTrackInput,
@@ -205,30 +206,27 @@ export async function runSearch(query: string): Promise<SearchResponse> {
   const [ytMusicTracks, ytHtmlTracks, scTracks] = await Promise.all([
     searchYouTubeMusic(query, true),
     searchYouTubeHtml(query),
-    searchSoundCloudTracks(query, 4),
+    searchSoundCloudTracks(query, 10),
   ]);
 
-  let primaryTracks = takeUniqueTracks(
-    [
-      ...ytMusicTracks.slice(0, 14),
-      ...ytHtmlTracks.slice(0, 12),
-    ],
-    20,
+  let combined = rankSearchResults(
+    query,
+    {
+      ytMusic: ytMusicTracks,
+      ytHtml: ytHtmlTracks,
+      sc: scTracks,
+    },
+    24,
   );
   let source: SearchResponse["source"] = ytMusicTracks.length ? "youtube_music" : ytHtmlTracks.length ? "youtube" : "local";
 
-  if (primaryTracks.length === 0) {
-    primaryTracks = await searchPipedOrInvidiousFallback(query);
-    if (primaryTracks.length > 0) source = "piped";
+  if (combined.length === 0) {
+    const fallback = await searchPipedOrInvidiousFallback(query);
+    if (fallback.length > 0) {
+      combined = rankSearchResults(query, { ytMusic: [], ytHtml: fallback, sc: [] }, 24);
+      source = "piped";
+    }
   }
-
-  const combined = takeUniqueTracks(
-    [
-      ...primaryTracks,
-      ...scTracks.slice(0, primaryTracks.length > 0 ? 4 : 10),
-    ],
-    24,
-  );
 
   if (combined.length > 0) {
     const body: SearchResponse = {
@@ -238,7 +236,7 @@ export async function runSearch(query: string): Promise<SearchResponse> {
           ? "mixed"
           : ytMusicTracks.length
             ? "youtube_music"
-            : scTracks.length && !primaryTracks.length
+            : scTracks.length && !ytMusicTracks.length && !ytHtmlTracks.length
               ? "soundcloud"
               : source,
     };

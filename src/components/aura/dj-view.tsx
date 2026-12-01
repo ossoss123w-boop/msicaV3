@@ -21,7 +21,11 @@ export function DjView() {
       <h2>Lo que has estado escuchando</h2>
       <p className="note">Sigue con canciones parecidas a tu historial y a me gusta. No se corta al pasar de pista.</p>
       <div className="dj-stage panel">
-        {track ? <img className="dj-cover" src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} /> : <span className="dj-cover cover-fallback" />}
+        {track ? (
+          <img className="dj-cover" src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+        ) : (
+          <img className="dj-cover cover-fallback" src="/pwa-192x192.png?v=3" alt="" />
+        )}
         <div className="dj-copy">
           <strong>{track?.title ?? "Listo para empezar"}</strong>
           <p>{track?.artist ?? "El DJ usa lo que ya escuchaste"}</p>

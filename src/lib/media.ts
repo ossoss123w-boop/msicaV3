@@ -4,7 +4,19 @@ import type { Track } from "./types";
 
 export { formatTime };
 
-const FALLBACK_ARTWORK = "/pwa-512x512.png";
+const FALLBACK_ARTWORK = "/pwa-512x512.png?v=3";
+
+function toAbsoluteMediaUrl(url: string): string {
+  if (/^https?:\/\//i.test(url)) return url;
+  if (typeof window !== "undefined" && window.location?.origin) {
+    try {
+      return new URL(url, window.location.origin).href;
+    } catch {
+      return url;
+    }
+  }
+  return url;
+}
 
 export function onArtworkError(event: SyntheticEvent<HTMLImageElement>): void {
   const img = event.currentTarget;
@@ -22,12 +34,12 @@ export function artwork(
     if (idOrTrack.engine === "local" || idOrTrack.id.startsWith("local:")) {
       return FALLBACK_ARTWORK;
     }
-    if (idOrTrack.id.startsWith("audius:")) {
+    if (idOrTrack.id.startsWith("audius:") || idOrTrack.id.startsWith("sc:")) {
       return FALLBACK_ARTWORK;
     }
     return `https://i.ytimg.com/vi/${encodeURIComponent(idOrTrack.id)}/${quality}.jpg`;
   }
-  if (idOrTrack.startsWith("local:") || idOrTrack.startsWith("audius:")) {
+  if (idOrTrack.startsWith("local:") || idOrTrack.startsWith("audius:") || idOrTrack.startsWith("sc:")) {
     return FALLBACK_ARTWORK;
   }
   return `https://i.ytimg.com/vi/${encodeURIComponent(idOrTrack)}/${quality}.jpg`;
@@ -35,21 +47,21 @@ export function artwork(
 
 export function sessionArtwork(track: Track): MediaImage[] {
   if (track.artworkUrl) {
+    const abs = toAbsoluteMediaUrl(track.artworkUrl);
     return [
-      { src: track.artworkUrl, sizes: "150x150", type: "image/jpeg" },
-      { src: track.artworkUrl, sizes: "480x480", type: "image/jpeg" },
-      { src: track.artworkUrl, sizes: "512x512", type: "image/jpeg" },
+      { src: abs, sizes: "512x512" },
+      { src: abs, sizes: "256x256" },
     ];
   }
-  if (track.engine === "local" || track.id.startsWith("local:") || track.id.startsWith("audius:")) {
+  if (track.engine === "local" || track.id.startsWith("local:") || track.id.startsWith("audius:") || track.id.startsWith("sc:")) {
     return [
-      { src: "/pwa-192x192.png", sizes: "192x192", type: "image/png" },
-      { src: "/pwa-512x512.png", sizes: "512x512", type: "image/png" },
+      { src: toAbsoluteMediaUrl("/pwa-192x192.png?v=3"), sizes: "192x192", type: "image/png" },
+      { src: toAbsoluteMediaUrl("/pwa-512x512.png?v=3"), sizes: "512x512", type: "image/png" },
     ];
   }
   return [
-    { src: artwork(track, "default"), sizes: "120x90", type: "image/jpeg" },
-    { src: artwork(track, "mqdefault"), sizes: "320x180", type: "image/jpeg" },
     { src: artwork(track, "hqdefault"), sizes: "480x360", type: "image/jpeg" },
+    { src: artwork(track, "mqdefault"), sizes: "320x180", type: "image/jpeg" },
+    { src: artwork(track, "default"), sizes: "120x90", type: "image/jpeg" },
   ];
 }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   foldText,
+  isStrictTrackMatch,
   isUnwantedVariant,
   parseDurationText,
   parseSpotifyEmbed,
@@ -10,6 +11,7 @@ import {
   parseYouTubeHtmlSearch,
   parseYouTubeMusicSearch,
   pickBestMatch,
+  rankSearchResults,
   upgradeYtMusicThumb,
 } from "./music-parsers";
 
@@ -240,5 +242,43 @@ test("foldText normalizes Unicode small-caps and catches stylized slowed/remix v
   assert.equal(foldText("ᴛɪᴛɪ ᴍᴇ ᴘʀᴇɢᴜɴᴛᴏ (ꜱʟᴏᴡᴇᴅ+ʀᴇᴠᴇʀʙ)"), "titi me pregunto slowed reverb");
   assert.equal(isUnwantedVariant("Tití Me Preguntó", "ʙᴀᴅ ʙᴜɴɴʏ - ᴛɪᴛɪ ᴍᴇ ᴘʀᴇɢᴜɴᴛᴏ (ꜱʟᴏᴡᴇᴅ+ʀᴇᴠᴇʀʙ)"), true);
   assert.equal(isUnwantedVariant("Fotos", "Beny Jr - Fotos"), false);
+  assert.equal(isUnwantedVariant("Freestyle", "Freestyle- Beny jr speed up"), true);
 });
+
+test("rankSearchResults puts exact Spanish song/artist queries at top despite stopwords and aliases", () => {
+  const ranked = rankSearchResults("freestyle de benny junior", {
+    ytMusic: [
+      { id: "m1", title: "Mariachi", artist: "Beny Jr", duration: 155, engine: "youtube" },
+      { id: "f1", title: "Freestyle", artist: "Beny Jr", duration: 103, engine: "youtube" },
+    ],
+    ytHtml: [
+      { id: "v1", title: "B.J.R.P", artist: "Beny Jr", duration: 140, engine: "youtube" },
+      { id: "f2", title: "Freestyle (speed up)", artist: "fan", duration: 138, engine: "youtube" },
+    ],
+    sc: [{ id: "sc:1", title: "Freestyle", artist: "Beny Jr.", duration: 102, engine: "stream" }],
+  });
+  assert.equal(ranked[0]?.title, "Freestyle");
+  assert.equal(ranked[0]?.id, "f1");
+  assert.equal(ranked[1]?.id, "sc:1");
+});
+
+test("isStrictTrackMatch prevents playing wrong songs, speed-up versions, or duration mismatches", () => {
+  const targetFreestyle162 = { title: "Freestyle", artist: "Beny Jr", durationSec: 162 };
+  const speedUp = { id: "sc:sp", title: "Freestyle- Beny jr speed up", artist: "uploader", duration: 138, engine: "stream" as const };
+  const diffDuration = { id: "sc:short", title: "Freestyle", artist: "Beny Jr.", duration: 102, engine: "stream" as const };
+  const wrongSong = { id: "sc:mar", title: "Mariachi", artist: "Beny Jr.", duration: 160, engine: "stream" as const };
+  assert.equal(isStrictTrackMatch(targetFreestyle162, speedUp), false);
+  assert.equal(isStrictTrackMatch(targetFreestyle162, diffDuration), false);
+  assert.equal(isStrictTrackMatch(targetFreestyle162, wrongSong), false);
+
+  const targetFreestyle103 = { title: "Freestyle", artist: "Beny Jr", durationSec: 103 };
+  assert.equal(isStrictTrackMatch(targetFreestyle103, diffDuration), true);
+
+  const fanFotos = { title: "Fotos - Beny Jr", artist: "IngenieríaVital", durationSec: 177 };
+  const fanFotosNoHyphen = { title: "Fotos Beny Jr", artist: "musica de barrio", durationSec: 178 };
+  const realFotos = { id: "sc:fotos", title: "Beny Jr  Fotos", artist: "Beny Jr.", duration: 173, engine: "stream" as const };
+  assert.equal(isStrictTrackMatch(fanFotos, realFotos), true);
+  assert.equal(isStrictTrackMatch(fanFotosNoHyphen, realFotos), true);
+});
+
 

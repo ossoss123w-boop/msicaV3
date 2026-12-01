@@ -8,6 +8,7 @@ type NativeAudioHooks = {
   onEnded: () => void;
   onTimeUpdate: (currentTime: number, duration: number) => void;
   onError: (message: string) => void;
+  onStall?: () => void;
 };
 
 let audioEl: HTMLAudioElement | null = null;
@@ -20,6 +21,7 @@ let loadedKind: ResolvedStreamKind | null = null;
 let isPriming = false;
 let audioUnlocked = false;
 let loadSerial = 0;
+let stallTimer = 0;
 
 const hooks: NativeAudioHooks = {
   onPlay: () => undefined,
@@ -35,6 +37,14 @@ export function setNativeAudioHooks(next: NativeAudioHooks) {
   hooks.onEnded = next.onEnded;
   hooks.onTimeUpdate = next.onTimeUpdate;
   hooks.onError = next.onError;
+  hooks.onStall = next.onStall;
+}
+
+function clearStallTimer() {
+  if (typeof window !== "undefined" && stallTimer) {
+    window.clearTimeout(stallTimer);
+    stallTimer = 0;
+  }
 }
 
 function destroyHls() {
@@ -68,18 +78,25 @@ export function ensureNativeAudio(): HTMLAudioElement {
 
   el.addEventListener("play", () => {
     audioUnlocked = true;
+    clearStallTimer();
     if (isPriming) return;
     hooks.onPlay();
   });
+  el.addEventListener("playing", () => {
+    clearStallTimer();
+  });
   el.addEventListener("pause", () => {
+    clearStallTimer();
     if (isPriming) return;
     if (!el.ended) hooks.onPause();
   });
   el.addEventListener("ended", () => {
+    clearStallTimer();
     if (isPriming) return;
     hooks.onEnded();
   });
   el.addEventListener("timeupdate", () => {
+    clearStallTimer();
     if (isPriming) return;
     hooks.onTimeUpdate(el.currentTime || 0, Number.isFinite(el.duration) ? el.duration : 0);
   });
@@ -87,7 +104,25 @@ export function ensureNativeAudio(): HTMLAudioElement {
     if (isPriming) return;
     hooks.onTimeUpdate(el.currentTime || 0, Number.isFinite(el.duration) ? el.duration : 0);
   });
+  const scheduleStallKick = () => {
+    if (isPriming || typeof window === "undefined") return;
+    clearStallTimer();
+    stallTimer = window.setTimeout(() => {
+      if (isPriming) return;
+      if (hlsInstance) {
+        try {
+          hlsInstance.startLoad();
+        } catch {
+          /* ignore */
+        }
+      }
+      hooks.onStall?.();
+    }, 3500);
+  };
+  el.addEventListener("stalled", scheduleStallKick);
+  el.addEventListener("waiting", scheduleStallKick);
   el.addEventListener("error", () => {
+    clearStallTimer();
     if (isPriming) return;
     hooks.onError("No se pudo reproducir esta pista de audio.");
   });
@@ -246,7 +281,28 @@ export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKi
 
   el.src = url;
   el.load();
-  await el.play();
+  try {
+    await el.play();
+  } catch (err) {
+    if (serial !== loadSerial) return;
+    // Retry once after media buffers enough to play (common on mobile lock screen transitions)
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        el.removeEventListener("canplay", finish);
+        window.clearTimeout(t);
+        resolve();
+      };
+      const t = window.setTimeout(finish, 2200);
+      el.addEventListener("canplay", finish, { once: true });
+    });
+    if (serial !== loadSerial) return;
+    await el.play().catch(() => {
+      throw err;
+    });
+  }
   audioUnlocked = true;
 }
 
@@ -254,6 +310,13 @@ export async function playNativeAudio() {
   stopBgKeepalive();
   isPriming = false;
   const el = ensureNativeAudio();
+  if (hlsInstance) {
+    try {
+      hlsInstance.startLoad();
+    } catch {
+      /* ignore */
+    }
+  }
   await el.play();
   audioUnlocked = true;
 }

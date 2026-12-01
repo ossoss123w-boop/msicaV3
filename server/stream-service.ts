@@ -1,5 +1,12 @@
 import type { Track } from "../src/lib/types.ts";
-import { cleanTitle, isUnwantedVariant, scoreTrackCandidate, takeUniqueTracks } from "./music-parsers.ts";
+import {
+  cleanTitle,
+  foldText,
+  isStrictTrackMatch,
+  scoreTrackCandidate,
+  stripFeatTag,
+  takeUniqueTracks,
+} from "./music-parsers.ts";
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
@@ -338,44 +345,66 @@ async function findSoundCloudMatchStream(
     .replace(/[^\p{L}\p{N}\s'&-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+  const stripped = stripFeatTag(title)
+    .replace(/[^\p{L}\p{N}\s'&-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   const cleanArtist = artist
     .replace(/[^\p{L}\p{N}\s'&-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
-  if (!cleaned) return null;
+  if (!cleaned && !stripped) return null;
 
-  const queries: Array<{ q: string; targetArtist: string }> = [];
-  if (cleanArtist && !/^(youtube|youtube music|audius|soundcloud)$/i.test(cleanArtist)) {
-    queries.push({
-      q: `${cleaned} ${cleanArtist}`.trim().slice(0, 120),
-      targetArtist: cleanArtist,
-    });
+  const isKnownArtist = Boolean(cleanArtist) && !/^(youtube|youtube music|audius|soundcloud|desconocido)$/i.test(cleanArtist);
+  const queries: string[] = [];
+  const baseTitle = stripped || cleaned;
+
+  if (isKnownArtist) {
+    queries.push(`${baseTitle} ${cleanArtist}`.trim().slice(0, 120));
+    if (cleaned !== baseTitle) {
+      queries.push(`${cleaned} ${cleanArtist}`.trim().slice(0, 120));
+    }
+  } else {
+    queries.push(baseTitle.slice(0, 120));
   }
-  queries.push({
-    q: cleaned.slice(0, 120),
-    targetArtist: "",
-  });
 
-  for (const attempt of queries) {
-    const rawRows = await fetchScSearchRaw(attempt.q, 25);
+  const seenScIds = new Set<string>();
+  const strictTarget = {
+    title,
+    artist: isKnownArtist ? cleanArtist : "",
+    durationSec,
+  };
+  const artistFold = foldText(cleanArtist);
+
+  for (const q of queries) {
+    const rawRows = await fetchScSearchRaw(q, 25);
     const candidates: Array<{ raw: ScTrackRaw; track: Track; score: number }> = [];
 
     for (const row of rawRows) {
       if (!isPlayableScTrack(row)) continue;
       const track = mapScRawToTrack(row);
-      if (!track) continue;
-      if (isUnwantedVariant(cleaned, track.title, track.artist)) continue;
-      const score = scoreTrackCandidate(
-        { title: cleaned, artist: attempt.targetArtist, durationSec },
+      if (!track || seenScIds.has(track.id)) continue;
+      seenScIds.add(track.id);
+
+      // Ironclad exact-song gate: NEVER play a different song, remix, speed-up, or cover
+      if (!isStrictTrackMatch(strictTarget, track)) continue;
+
+      let score = scoreTrackCandidate(
+        { title: baseTitle, artist: cleanArtist, durationSec },
         track,
       );
-      if (score < 42) continue;
-      if (durationSec && track.duration > 0 && Math.abs(durationSec - track.duration) > 55) continue;
+      const uploaderFold = foldText(track.artist);
+      if (isKnownArtist && artistFold && (uploaderFold.includes(artistFold) || artistFold.includes(uploaderFold))) {
+        score += 45;
+      }
+      if (durationSec && track.duration > 0) {
+        score -= Math.abs(durationSec - track.duration) * 2;
+      }
       candidates.push({ raw: row, track, score });
     }
 
     candidates.sort((a, b) => b.score - a.score);
-    for (const match of candidates.slice(0, 2)) {
+    for (const match of candidates.slice(0, 3)) {
       const picked = pickBestScTranscoding(extractPlayableScTranscodings(match.raw));
       if (!picked?.transcoding.url) continue;
       const url = await resolveScTranscodingUrl(picked.transcoding.url);

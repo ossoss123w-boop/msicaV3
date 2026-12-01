@@ -162,6 +162,7 @@ export function playVideo() {
 }
 
 export function pauseVideo() {
+  pendingId = null;
   try {
     player?.pauseVideo();
   } catch {
