@@ -234,6 +234,18 @@ function syncBodyPlaybackState(playing: boolean, track: Track | null) {
   document.body.dataset.playing = playing ? "true" : "false";
   document.body.dataset.audioEngine = !track ? "idle" : activeEngine;
   document.body.dataset.backgroundAudio = track ? "active" : "idle";
+  if (typeof window !== "undefined") {
+    try {
+      const bridge = (
+        window as unknown as {
+          ByMontaNative?: { notifyPlayback?: (playing: boolean, title: string, artist: string) => void };
+        }
+      ).ByMontaNative;
+      bridge?.notifyPlayback?.(Boolean(playing && track), track?.title ?? "", track?.artist ?? "");
+    } catch {
+      /* ignore native bridge unavailability */
+    }
+  }
 }
 
 function syncSession(track: Track | null, playing: boolean, forceMetadata = false) {

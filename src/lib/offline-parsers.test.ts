@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   collectOfflineTrackIds,
   concatArrayBuffers,
+  decodeStoredBlobPayload,
+  encodeStoredBlobPayload,
   inferAudioMimeType,
   parseHlsManifest,
 } from "./offline-parsers.ts";
@@ -74,3 +76,20 @@ test("collectOfflineTrackIds deduplicates downloaded and local IDs cleanly", () 
     ["track-1", "track-2", "local:a", "local:b"],
   );
 });
+
+test("encodeStoredBlobPayload and decodeStoredBlobPayload preserve bytes and mime type cleanly", async () => {
+  const src = new Blob([new Uint8Array([10, 20, 30, 40])], { type: "audio/mpeg" });
+  const encoded = await encodeStoredBlobPayload(src);
+  assert.equal(encoded.type, "audio/mpeg");
+  assert.equal(encoded.data.byteLength, 4);
+
+  const decoded = decodeStoredBlobPayload(encoded);
+  assert.ok(decoded);
+  assert.equal(decoded.type, "audio/mpeg");
+  assert.deepEqual(Array.from(new Uint8Array(await decoded.arrayBuffer())), [10, 20, 30, 40]);
+
+  const legacyDecoded = decodeStoredBlobPayload(new Blob([new Uint8Array([7, 8])]), "audio/mp4");
+  assert.ok(legacyDecoded);
+  assert.equal(legacyDecoded.type, "audio/mp4");
+});
+

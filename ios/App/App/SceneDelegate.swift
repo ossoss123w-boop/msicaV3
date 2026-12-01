@@ -11,7 +11,20 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window?.rootViewController = CAPBridgeViewController()
         window?.makeKeyAndVisible()
 
+        AppDelegate.activateAudioSession()
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        AppDelegate.activateAudioSession()
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        AppDelegate.activateAudioSession()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        AppDelegate.activateAudioSession()
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

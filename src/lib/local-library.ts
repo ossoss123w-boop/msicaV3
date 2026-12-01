@@ -1,3 +1,4 @@
+import { decodeStoredBlobPayload, encodeStoredBlobPayload } from "./offline-parsers";
 import type { Track } from "./types";
 
 const DB_NAME = "bymonta-local-audio";
@@ -30,10 +31,12 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 async function putBlobInStore(storeName: string, id: string, file: Blob): Promise<void> {
+  const fallbackType = storeName === ARTWORK_STORE ? "image/jpeg" : "audio/mp4";
+  const payload = await encodeStoredBlobPayload(file, fallbackType);
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, "readwrite");
-    tx.objectStore(storeName).put(file, id);
+    tx.objectStore(storeName).put(payload, id);
     tx.oncomplete = () => {
       db.close();
       resolve();
@@ -46,13 +49,14 @@ async function putBlobInStore(storeName: string, id: string, file: Blob): Promis
 }
 
 async function getBlobFromStore(storeName: string, id: string): Promise<Blob | null> {
+  const fallbackType = storeName === ARTWORK_STORE ? "image/jpeg" : "audio/mp4";
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, "readonly");
     const req = tx.objectStore(storeName).get(id);
     req.onsuccess = () => {
       db.close();
-      resolve((req.result as Blob | undefined) ?? null);
+      resolve(decodeStoredBlobPayload(req.result, fallbackType));
     };
     req.onerror = () => {
       db.close();

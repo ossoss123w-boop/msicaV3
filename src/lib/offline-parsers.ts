@@ -142,3 +142,39 @@ export function collectOfflineTrackIds(offlineIds: string[], localIds: string[])
   }
   return combined;
 }
+
+export type StoredBinaryRecord = {
+  data: ArrayBuffer;
+  type: string;
+};
+
+export async function encodeStoredBlobPayload(blob: Blob, fallbackType = "audio/mp4"): Promise<StoredBinaryRecord> {
+  const data = await blob.arrayBuffer();
+  return {
+    data,
+    type: blob.type || fallbackType,
+  };
+}
+
+export function decodeStoredBlobPayload(raw: unknown, fallbackType = "audio/mp4"): Blob | null {
+  if (!raw) return null;
+  if (typeof Blob !== "undefined" && raw instanceof Blob) {
+    return raw.type ? raw : new Blob([raw], { type: fallbackType });
+  }
+  if (typeof raw === "object" && "data" in raw) {
+    const rec = raw as { data?: unknown; type?: unknown };
+    if (rec.data instanceof ArrayBuffer) {
+      const mime = typeof rec.type === "string" && rec.type ? rec.type : fallbackType;
+      return new Blob([rec.data], { type: mime });
+    }
+    if (ArrayBuffer.isView(rec.data)) {
+      const view = rec.data;
+      const copy = new Uint8Array(view.byteLength);
+      copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+      const mime = typeof rec.type === "string" && rec.type ? rec.type : fallbackType;
+      return new Blob([copy.buffer], { type: mime });
+    }
+  }
+  return null;
+}
+

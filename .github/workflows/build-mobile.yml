@@ -25,9 +25,19 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
       - name: Install dependencies & sync Capacitor
         run: |
-          npm ci
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
           VITE_API_BASE="https://msicav3.ossoss123w.workers.dev" npm run build
           npx cap sync android
 
@@ -35,12 +45,14 @@ jobs:
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Prepare APK artifact
         run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_PATH"
           mkdir -p artifacts
-          cp android/app/build/outputs/apk/debug/app-debug.apk artifacts/BY-MONTA-android.apk
+          cp "$APK_PATH" artifacts/BY-MONTA-android.apk
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -63,7 +75,11 @@ jobs:
 
       - name: Install dependencies & sync Capacitor
         run: |
-          npm ci
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
           VITE_API_BASE="https://msicav3.ossoss123w.workers.dev" npm run build
           npx cap sync ios
 
@@ -77,6 +93,7 @@ jobs:
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath ios/build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -84,9 +101,12 @@ jobs:
 
       - name: Package Unsigned IPA
         run: |
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+          rm -rf Payload artifacts/BY-MONTA-ios-unsigned.ipa
           mkdir -p artifacts Payload
-          cp -R ios/build/Build/Products/Release-iphoneos/App.app Payload/
-          zip -r artifacts/BY-MONTA-ios-unsigned.ipa Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry artifacts/BY-MONTA-ios-unsigned.ipa Payload
 
       - name: Upload iOS IPA
         uses: actions/upload-artifact@v4
