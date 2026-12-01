@@ -4,7 +4,6 @@ import {
   type ResolvedStreamInfo,
 } from "./api";
 import { BRAND } from "./brand";
-import { CATALOG_BY_ID, TRACKS } from "./catalog";
 import { getLocalAudioUrl } from "./local-library";
 import { sessionArtwork } from "./media";
 import {
@@ -24,7 +23,6 @@ import {
   computeNextIndex,
   computePrevAction,
   isIOSUserAgent,
-  isNativeAudioTrack,
   isStrictClientTrackMatch,
   needsNativeStreamResolution,
   shouldIgnoreBackgroundPause,
@@ -161,6 +159,7 @@ function prefetchNextStream() {
     }
     const targetTrack = queue[cursor];
     if (!targetTrack || !needsNativeStreamResolution(targetTrack)) return;
+    if (usePrefs.getState().offlineTrackIds.includes(targetTrack.id)) return;
     if (getCachedResolvedStream(targetTrack)) return;
     void resolveAndCacheStream(targetTrack);
   };
@@ -294,10 +293,12 @@ function startYoutubeTicker() {
 }
 
 async function resolveDirectLocalOrExternal(track: Track): Promise<ResolvedStreamInfo | null> {
+  const offlineUrl = await getLocalAudioUrl(track.id);
+  if (offlineUrl) {
+    return { url: offlineUrl, kind: "stream", source: "local" };
+  }
   if (track.engine === "local" || track.id.startsWith("local:")) {
-    const url = await getLocalAudioUrl(track.id);
-    if (!url) throw new Error("Este archivo local ya no está en el dispositivo.");
-    return { url, kind: "stream", source: "local" };
+    throw new Error("Este archivo local ya no está en el dispositivo.");
   }
   if (track.streamUrl && track.streamUrl.startsWith("https://")) {
     return { url: track.streamUrl, kind: "stream", source: "stream" };
@@ -401,7 +402,7 @@ async function arm(track: Track) {
   prefetchNextStream();
 }
 
-export async function playTrack(track: Track, queue?: Track[], options?: { dj?: boolean }) {
+export async function playTrack(track: Track, queue?: Track[]) {
   primeIfNeeded(track);
   const list = queue && queue.length > 0 ? queue : [track];
   const index = Math.max(0, list.findIndex((item) => item.id === track.id));
@@ -414,7 +415,6 @@ export async function playTrack(track: Track, queue?: Track[], options?: { dj?: 
     error: null,
     progress: 0,
     duration: track.duration || 0,
-    dj: options?.dj ?? false,
   });
 
   try {
@@ -503,7 +503,6 @@ export async function togglePlay() {
 }
 
 export async function next() {
-  extendDjQueue();
   const { queue, index, repeat } = usePlayer.getState();
   const decision = computeNextIndex(index, queue.length, repeat);
   if (decision.action === "play") {
@@ -578,64 +577,7 @@ export function cycleRepeat() {
   usePlayer.setState({ repeat: nextMode });
 }
 
-function shuffleTracks(list: Track[]) {
-  const copy = [...list];
-  for (let cursor = copy.length - 1; cursor > 0; cursor -= 1) {
-    const swap = Math.floor(Math.random() * (cursor + 1));
-    const left = copy[cursor];
-    const right = copy[swap];
-    if (left && right) {
-      copy[cursor] = right;
-      copy[swap] = left;
-    }
-  }
-  return copy;
-}
-
-function extendDjQueue() {
-  const { dj, queue, index } = usePlayer.getState();
-  if (!dj || queue.length - index > 3) return;
-  const have = new Set(queue.map((item) => item.id));
-  const { known, localTrackIds } = usePrefs.getState();
-  const extraPool = [
-    ...localTrackIds.map((id) => known[id]).filter((item): item is Track => Boolean(item)),
-    ...Object.values(known).filter((item) => isNativeAudioTrack(item)),
-    ...TRACKS,
-  ];
-  const extra = shuffleTracks(extraPool.filter((item) => !have.has(item.id))).slice(0, 10);
-  if (!extra.length) return;
-  usePrefs.getState().remember(extra);
-  usePlayer.setState({ queue: [...usePlayer.getState().queue, ...extra] });
-}
-
-export async function startDj(seedExtras: Track[] = []) {
-  const { recents, liked, known, localTrackIds } = usePrefs.getState();
-  const seen = new Set<string>();
-  const seeds: Track[] = [];
-  for (const id of [...localTrackIds, ...recents, ...liked]) {
-    const item = known[id] ?? CATALOG_BY_ID[id];
-    if (!item || seen.has(item.id)) continue;
-    seen.add(item.id);
-    seeds.push(item);
-  }
-  const combinedPool = [...seedExtras, ...TRACKS].filter((item) => {
-    if (seen.has(item.id)) return false;
-    seen.add(item.id);
-    return true;
-  });
-  const queue = [...seeds, ...shuffleTracks(combinedPool)].slice(0, 36);
-  const first = queue[0];
-  if (!first) return;
-  usePlayer.getState().setView("dj");
-  await playTrack(first, queue, { dj: true });
-}
-
-export function stopDj() {
-  usePlayer.setState({ dj: false });
-}
-
 function onEnded() {
-  extendDjQueue();
   const { repeat, index, queue } = usePlayer.getState();
   if (repeat === "one") {
     const track = queue[index];
@@ -882,7 +824,7 @@ setPlayerHooks({
               (item) => !unembeddableIds.has(item.id) && isStrictClientTrackMatch(track, item),
             );
             if (!alt) throw new Error("no-alt");
-            const { queue, index, dj } = usePlayer.getState();
+            const { queue, index } = usePlayer.getState();
             const nextQueue = [...queue];
             nextQueue[index] = {
               ...alt,
@@ -890,7 +832,7 @@ setPlayerHooks({
               artist: track.artist,
               artworkUrl: alt.artworkUrl ?? track.artworkUrl,
             };
-            void playTrack(nextQueue[index] as Track, nextQueue, { dj });
+            void playTrack(nextQueue[index] as Track, nextQueue);
           })
           .catch(() => {
             if (currentTrack()?.id !== track.id) return;

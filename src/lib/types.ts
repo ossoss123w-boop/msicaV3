@@ -28,13 +28,13 @@ export type RepeatMode = "off" | "all" | "one";
 export type AppView =
   | "home"
   | "search"
+  | "offline"
   | "history"
   | "library"
   | "likes"
   | "albums"
   | "playlists"
-  | "playlist"
-  | "dj";
+  | "playlist";
 
 export type SearchSource = "youtube_music" | "youtube" | "soundcloud" | "audius" | "invidious" | "piped" | "local" | "mixed";
 

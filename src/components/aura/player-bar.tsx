@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { BRAND } from "@/lib/brand";
 import { artwork, formatTime, onArtworkError } from "@/lib/media";
+import { useOfflineDownloads } from "@/lib/offline-download";
 import {
   cycleRepeat,
   next,
@@ -26,6 +27,7 @@ import {
 } from "@/lib/playback";
 import { useCurrentTrack, usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
+import { OfflineDownloadButton } from "@/components/aura/offline-button";
 
 export function PlayerBar() {
   const track = useCurrentTrack();
@@ -34,15 +36,17 @@ export function PlayerBar() {
   const repeat = usePlayer((state) => state.repeat);
   const error = usePlayer((state) => state.error);
   const liked = usePrefs((state) => (track ? state.liked.includes(track.id) : false));
+  const isOffline = usePrefs((state) =>
+    track ? state.offlineTrackIds.includes(track.id) || track.engine === "local" || track.id.startsWith("local:") : false,
+  );
   const toggleLike = usePrefs((state) => state.toggleLike);
   const volume = usePrefs((state) => state.volume);
   const muted = usePrefs((state) => state.muted);
-  const dj = usePlayer((state) => state.dj);
-  const setView = usePlayer((state) => state.setView);
+  const artRevision = useOfflineDownloads((state) => state.artRevision);
   const RepeatIcon = repeat === "one" ? Repeat1 : Repeat;
 
   return (
-    <footer className="player-bar glass">
+    <footer className="player-bar glass" data-art-rev={artRevision}>
       <div className="player-grid">
         <div className="player-meta">
           {track ? (
@@ -53,19 +57,11 @@ export function PlayerBar() {
           <div className="player-copy">
             <strong>{track ? track.title : "Elige una canción"}</strong>
             <span>
-              {track
-                ? track.engine === "local" || track.id.startsWith("local:")
-                  ? `${track.artist} · Offline`
-                  : track.artist
-                : BRAND.tagline}
+              {track ? (isOffline ? `${track.artist} · Offline` : track.artist) : BRAND.tagline}
             </span>
             {error ? <p className="player-error">{error}</p> : null}
           </div>
-          {dj ? (
-            <button type="button" className="dj-chip" onClick={() => setView("dj")}>
-              DJ
-            </button>
-          ) : null}
+          <OfflineDownloadButton track={track} />
           <button
             type="button"
             className="icon-btn"

@@ -2,9 +2,11 @@ import type { Track } from "./types";
 
 const DB_NAME = "bymonta-local-audio";
 const STORE_NAME = "files";
-const DB_VERSION = 1;
+const ARTWORK_STORE = "artworks";
+const DB_VERSION = 2;
 
 const objectUrlCache = new Map<string, string>();
+const artUrlCache = new Map<string, string>();
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -18,51 +20,113 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
       }
+      if (!db.objectStoreNames.contains(ARTWORK_STORE)) {
+        db.createObjectStore(ARTWORK_STORE);
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Error abriendo IndexedDB"));
   });
 }
 
-async function putBlob(id: string, file: Blob): Promise<void> {
+async function putBlobInStore(storeName: string, id: string, file: Blob): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(file, id);
+    const tx = db.transaction(storeName, "readwrite");
+    tx.objectStore(storeName).put(file, id);
     tx.oncomplete = () => {
       db.close();
       resolve();
     };
     tx.onerror = () => {
       db.close();
-      reject(tx.error ?? new Error("No se pudo guardar el audio"));
+      reject(tx.error ?? new Error("No se pudo guardar en almacenamiento local"));
     };
   });
+}
+
+async function getBlobFromStore(storeName: string, id: string): Promise<Blob | null> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readonly");
+    const req = tx.objectStore(storeName).get(id);
+    req.onsuccess = () => {
+      db.close();
+      resolve((req.result as Blob | undefined) ?? null);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error ?? new Error("No se pudo leer del almacenamiento local"));
+    };
+  });
+}
+
+export async function saveOfflineAudioBlob(id: string, blob: Blob): Promise<void> {
+  const cached = objectUrlCache.get(id);
+  if (cached) {
+    URL.revokeObjectURL(cached);
+    objectUrlCache.delete(id);
+  }
+  await putBlobInStore(STORE_NAME, id, blob);
+  objectUrlCache.set(id, URL.createObjectURL(blob));
+}
+
+export async function saveOfflineArtworkBlob(id: string, blob: Blob): Promise<string> {
+  const cached = artUrlCache.get(id);
+  if (cached) {
+    URL.revokeObjectURL(cached);
+    artUrlCache.delete(id);
+  }
+  await putBlobInStore(ARTWORK_STORE, id, blob);
+  const url = URL.createObjectURL(blob);
+  artUrlCache.set(id, url);
+  return url;
+}
+
+export function getCachedOfflineArtworkUrl(id: string): string | null {
+  return artUrlCache.get(id) ?? null;
+}
+
+export async function hydrateOfflineArtworkUrls(ids: string[]): Promise<boolean> {
+  if (typeof indexedDB === "undefined" || ids.length === 0) return false;
+  let updated = false;
+  for (const id of ids) {
+    if (!id || artUrlCache.has(id)) continue;
+    try {
+      const blob = await getBlobFromStore(ARTWORK_STORE, id);
+      if (blob) {
+        artUrlCache.set(id, URL.createObjectURL(blob));
+        updated = true;
+      }
+    } catch {
+      /* ignore missing artwork */
+    }
+  }
+  return updated;
 }
 
 export async function getLocalAudioUrl(id: string): Promise<string | null> {
   const cached = objectUrlCache.get(id);
   if (cached) return cached;
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readonly");
-    const req = tx.objectStore(STORE_NAME).get(id);
-    req.onsuccess = () => {
-      db.close();
-      const blob = req.result as Blob | undefined;
-      if (!blob) {
-        resolve(null);
-        return;
-      }
-      const url = URL.createObjectURL(blob);
-      objectUrlCache.set(id, url);
-      resolve(url);
-    };
-    req.onerror = () => {
-      db.close();
-      reject(req.error ?? new Error("No se pudo leer el audio"));
-    };
-  });
+  try {
+    const blob = await getBlobFromStore(STORE_NAME, id);
+    if (!blob) return null;
+    const url = URL.createObjectURL(blob);
+    objectUrlCache.set(id, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export async function hasLocalAudioBlob(id: string): Promise<boolean> {
+  if (objectUrlCache.has(id)) return true;
+  try {
+    const blob = await getBlobFromStore(STORE_NAME, id);
+    return Boolean(blob);
+  } catch {
+    return false;
+  }
 }
 
 export async function deleteLocalAudioBlob(id: string): Promise<void> {
@@ -71,10 +135,19 @@ export async function deleteLocalAudioBlob(id: string): Promise<void> {
     URL.revokeObjectURL(cached);
     objectUrlCache.delete(id);
   }
+  const cachedArt = artUrlCache.get(id);
+  if (cachedArt) {
+    URL.revokeObjectURL(cachedArt);
+    artUrlCache.delete(id);
+  }
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const storeNames = db.objectStoreNames.contains(ARTWORK_STORE) ? [STORE_NAME, ARTWORK_STORE] : [STORE_NAME];
+    const tx = db.transaction(storeNames, "readwrite");
     tx.objectStore(STORE_NAME).delete(id);
+    if (db.objectStoreNames.contains(ARTWORK_STORE)) {
+      tx.objectStore(ARTWORK_STORE).delete(id);
+    }
     tx.oncomplete = () => {
       db.close();
       resolve();
@@ -127,7 +200,7 @@ export async function saveLocalAudioFiles(fileList: FileList): Promise<Track[]> 
       continue;
     }
     const id = `local:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-    await putBlob(id, file);
+    await saveOfflineAudioBlob(id, file);
     const duration = await readAudioDuration(file);
     const { title, artist } = parseFilename(file.name);
     saved.push({

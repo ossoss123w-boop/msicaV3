@@ -12,6 +12,7 @@ type PrefsState = {
   blur: boolean;
   liked: string[];
   localTrackIds: string[];
+  offlineTrackIds: string[];
   userPlaylists: UserPlaylist[];
   recents: string[];
   known: Record<string, Track>;
@@ -25,6 +26,8 @@ type PrefsState = {
   toggleLike: (track: Track) => void;
   addLocalTracks: (tracks: Track[]) => void;
   removeLocalTrack: (id: string) => void;
+  addOfflineTrack: (track: Track) => void;
+  removeOfflineTrack: (id: string) => void;
   remember: (tracks: Track[]) => void;
   pushRecent: (id: string) => void;
   createPlaylist: (name: string) => string | null;
@@ -90,10 +93,11 @@ function rememberMap(known: Record<string, Track>, tracks: Track[], protectedIds
 function collectProtectedIds(state: {
   liked: string[];
   localTrackIds: string[];
+  offlineTrackIds: string[];
   recents: string[];
   userPlaylists: UserPlaylist[];
 }): Set<string> {
-  const keep = new Set<string>([...state.liked, ...state.localTrackIds, ...state.recents]);
+  const keep = new Set<string>([...state.liked, ...state.localTrackIds, ...state.offlineTrackIds, ...state.recents]);
   for (const playlist of state.userPlaylists) {
     for (const id of playlist.trackIds) keep.add(id);
   }
@@ -112,6 +116,7 @@ export const usePrefs = create<PrefsState>()(
       blur: true,
       liked: [],
       localTrackIds: [],
+      offlineTrackIds: [],
       userPlaylists: [],
       recents: [],
       known: {},
@@ -152,6 +157,15 @@ export const usePrefs = create<PrefsState>()(
             })),
           };
         }),
+      addOfflineTrack: (track) =>
+        set((state) => ({
+          known: rememberMap(state.known, [track], collectProtectedIds(state)),
+          offlineTrackIds: [track.id, ...state.offlineTrackIds.filter((id) => id !== track.id)],
+        })),
+      removeOfflineTrack: (id) =>
+        set((state) => ({
+          offlineTrackIds: state.offlineTrackIds.filter((item) => item !== id),
+        })),
       remember: (tracks) =>
         set((state) => ({ known: rememberMap(state.known, tracks, collectProtectedIds(state)) })),
       pushRecent: (id) =>
@@ -213,6 +227,7 @@ export const usePrefs = create<PrefsState>()(
         blur: state.blur,
         liked: state.liked,
         localTrackIds: state.localTrackIds,
+        offlineTrackIds: state.offlineTrackIds,
         userPlaylists: state.userPlaylists,
         recents: state.recents,
         known: state.known,

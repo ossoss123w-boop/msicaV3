@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, AudioLines, Disc3, Heart, History, ListMusic, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, Disc3, Download, Heart, History, ListMusic, Trash2, Upload } from "lucide-react";
 import { searchTracksApi } from "@/lib/api";
 import { searchCatalog, tracksFrom } from "@/lib/catalog";
-import { deleteLocalAudioBlob, saveLocalAudioFiles } from "@/lib/local-library";
+import { saveLocalAudioFiles } from "@/lib/local-library";
 import { artwork, formatTime, onArtworkError } from "@/lib/media";
+import { useOfflineDownloads } from "@/lib/offline-download";
+import { collectOfflineTrackIds } from "@/lib/offline-parsers";
 import { playTrack } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
 import type { Track } from "@/lib/types";
+import { OfflineDownloadButton, OfflinePlaylistButton } from "@/components/aura/offline-button";
 import { NewPlaylistButton } from "@/components/aura/playlist-dialog";
 
 function TrackRows({
@@ -17,11 +20,15 @@ function TrackRows({
   tracks: Track[];
   onRemove?: (track: Track) => void;
 }) {
+  const offlineTrackIds = usePrefs((state) => state.offlineTrackIds);
+  const artRevision = useOfflineDownloads((state) => state.artRevision);
+
   if (!tracks.length) return <p className="note">Todavía no hay canciones aquí.</p>;
   return (
-    <ul className="track-list">
+    <ul className="track-list" data-art-rev={artRevision}>
       {tracks.map((track) => {
-        const isLocal = track.engine === "local" || track.id.startsWith("local:");
+        const isOffline =
+          track.engine === "local" || track.id.startsWith("local:") || offlineTrackIds.includes(track.id);
         return (
           <li key={track.id}>
             <div className="track-line glass">
@@ -29,10 +36,11 @@ function TrackRows({
                 <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
                 <span>
                   <span className="result-title clamp-2">{track.title}</span>
-                  <span className="result-artist">{isLocal ? `${track.artist} · Offline` : track.artist}</span>
+                  <span className="result-artist">{isOffline ? `${track.artist} · Offline` : track.artist}</span>
                 </span>
                 <span className="result-artist">{formatTime(track.duration)}</span>
               </button>
+              <OfflineDownloadButton track={track} />
               {onRemove ? (
                 <button type="button" className="danger" aria-label={`Quitar ${track.title}`} onClick={() => onRemove(track)}>
                   <Trash2 />
@@ -73,11 +81,14 @@ export function LikesView() {
           <h2>Me gusta</h2>
           <p>{tracks.length} canciones</p>
         </div>
-        {tracks[0] ? (
-          <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0] as Track, tracks)}>
-            Reproducir
-          </button>
-        ) : null}
+        <div className="row-actions">
+          <OfflinePlaylistButton tracks={tracks} />
+          {tracks[0] ? (
+            <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0] as Track, tracks)}>
+              Reproducir
+            </button>
+          ) : null}
+        </div>
       </div>
       <TrackRows tracks={tracks} onRemove={(track) => toggleLike(track)} />
     </div>
@@ -209,6 +220,7 @@ export function PlaylistDetail() {
           <p>{tracks.length} canciones</p>
         </div>
         <div className="row-actions">
+          <OfflinePlaylistButton tracks={tracks} />
           {tracks[0] ? (
             <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0] as Track, tracks)}>
               Reproducir
@@ -273,20 +285,19 @@ export function LibraryView() {
   const liked = usePrefs((state) => state.liked.length);
   const recents = usePrefs((state) => state.recents.length);
   const playlists = usePrefs((state) => state.userPlaylists.length);
+  const offlineTrackIds = usePrefs((state) => state.offlineTrackIds);
   const localTrackIds = usePrefs((state) => state.localTrackIds);
-  const known = usePrefs((state) => state.known);
   const addLocalTracks = usePrefs((state) => state.addLocalTracks);
-  const removeLocalTrack = usePrefs((state) => state.removeLocalTrack);
   const setView = usePlayer((state) => state.setView);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
 
-  const localTracks = tracksFrom(localTrackIds, known);
+  const offlineCount = collectOfflineTrackIds(offlineTrackIds, localTrackIds).length;
 
   const cards = [
     { id: "likes" as const, label: "Me gusta", detail: `${liked} canciones`, icon: Heart },
     { id: "history" as const, label: "Historial", detail: `${recents} recientes`, icon: History },
     { id: "playlists" as const, label: "Playlists", detail: `${playlists} listas`, icon: ListMusic },
-    { id: "dj" as const, label: "DJ", detail: "Cola continua", icon: AudioLines },
+    { id: "offline" as const, label: "Offline", detail: `${offlineCount} guardadas`, icon: Download },
   ];
 
   return (
@@ -315,14 +326,21 @@ export function LibraryView() {
                     return;
                   }
                   addLocalTracks(saved);
-                  setUploadStatus(`${saved.length} pista(s) guardada(s) para escuchar sin conexión.`);
+                  setUploadStatus(`${saved.length} pista(s) guardada(s) en tu lista Offline.`);
                 })
                 .catch(() => setUploadStatus("Error al guardar el archivo de audio."));
             }}
           />
         </label>
       </div>
-      {uploadStatus ? <p className="note">{uploadStatus}</p> : null}
+      {uploadStatus ? (
+        <p className="note">
+          {uploadStatus}{" "}
+          <button type="button" className="text-btn" onClick={() => setView("offline")}>
+            Abrir Offline
+          </button>
+        </p>
+      ) : null}
 
       <div className="tile-grid">
         {cards.map((card) => (
@@ -337,27 +355,6 @@ export function LibraryView() {
           </button>
         ))}
       </div>
-
-      <section className="section">
-        <div className="section-head">
-          <div>
-            <h2>Tus archivos (Offline)</h2>
-            <p className="note">Sube canciones desde tu dispositivo para escucharlas sin conexión.</p>
-          </div>
-          {localTracks[0] ? (
-            <button type="button" className="solid-btn" onClick={() => void playTrack(localTracks[0] as Track, localTracks)}>
-              Reproducir
-            </button>
-          ) : null}
-        </div>
-        <TrackRows
-          tracks={localTracks}
-          onRemove={(track) => {
-            void deleteLocalAudioBlob(track.id);
-            removeLocalTrack(track.id);
-          }}
-        />
-      </section>
     </div>
   );
 }

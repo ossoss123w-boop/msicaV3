@@ -16,7 +16,6 @@ type PlayerState = {
   progress: number;
   duration: number;
   error: string | null;
-  dj: boolean;
   setView: (view: AppView) => void;
   goBack: () => void;
   goForward: () => void;
@@ -40,7 +39,6 @@ export const usePlayer = create<PlayerState>()((set) => ({
   progress: 0,
   duration: 0,
   error: null,
-  dj: false,
   setView: (view) =>
     set((state) => {
       if (state.view === view) return { drawer: false };

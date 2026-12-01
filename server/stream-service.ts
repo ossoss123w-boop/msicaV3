@@ -436,7 +436,7 @@ export async function resolveBestNativeStream(input: {
     return { url: null, kind: null, source: "none" };
   }
 
-  const cacheKey = `${id}::${title.toLowerCase()}::${artist.toLowerCase()}`;
+  const cacheKey = `${id}::${title.toLowerCase()}::${artist.toLowerCase()}::${duration ?? 0}`;
   const cached = resolvedStreamCache.get(cacheKey);
   if (cached && Date.now() - cached.at < STREAM_TTL_MS) {
     return cached.value;
@@ -468,9 +468,7 @@ export async function resolveBestNativeStream(input: {
     }
   }
 
-  const miss: ResolvedNativeStream = { url: null, kind: null, source: "none" };
-  resolvedStreamCache.set(cacheKey, { at: Date.now(), value: miss });
-  return miss;
+  return { url: null, kind: null, source: "none" };
 }
 
 export async function proxyYouTubeAudioResponse(videoId: string, rangeHeader: string | null): Promise<Response> {

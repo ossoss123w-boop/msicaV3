@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import { AudioLines, Play, Upload } from "lucide-react";
+import { Play, Upload } from "lucide-react";
 import { fetchDiscoverTracks } from "@/lib/api";
 import { PLAYLISTS, TRACKS, tracksFrom } from "@/lib/catalog";
 import { saveLocalAudioFiles } from "@/lib/local-library";
 import { artwork, onArtworkError } from "@/lib/media";
-import { playTrack, startDj } from "@/lib/playback";
+import { useOfflineDownloads } from "@/lib/offline-download";
+import { collectOfflineTrackIds } from "@/lib/offline-parsers";
+import { playTrack } from "@/lib/playback";
+import { usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
 import type { Track } from "@/lib/types";
 import { TrackCard } from "@/components/aura/track-card";
@@ -42,10 +45,13 @@ function Rail({ title, tracks, hint }: { title: string; tracks: Track[]; hint?: 
 export function HomeView() {
   const recents = usePrefs((state) => state.recents);
   const liked = usePrefs((state) => state.liked);
+  const offlineTrackIds = usePrefs((state) => state.offlineTrackIds);
   const localTrackIds = usePrefs((state) => state.localTrackIds);
   const known = usePrefs((state) => state.known);
   const addLocalTracks = usePrefs((state) => state.addLocalTracks);
   const remember = usePrefs((state) => state.remember);
+  const setView = usePlayer((state) => state.setView);
+  const artRevision = useOfflineDownloads((state) => state.artRevision);
 
   const [discoverTracks, setDiscoverTracks] = useState<Track[]>(() => TRACKS.slice(0, 12));
   const [uploadNote, setUploadNote] = useState<string | null>(null);
@@ -64,29 +70,15 @@ export function HomeView() {
 
   const recentTracks = tracksFrom(recents, known);
   const likedTracks = tracksFrom(liked, known);
-  const localTracks = tracksFrom(localTrackIds, known);
+  const offlineTracks = tracksFrom(collectOfflineTrackIds(offlineTrackIds, localTrackIds), known);
 
   return (
-    <div>
-      <button type="button" className="dj-banner panel" onClick={() => void startDj(discoverTracks)}>
-        <span className="dj-mark" aria-hidden="true">
-          <AudioLines />
-        </span>
-        <span>
-          <p className="kicker">DJ</p>
-          <strong>Lo que has estado escuchando</strong>
-          <p>Una cola continua a partir de tu historial.</p>
-        </span>
-        <span className="play-btn" aria-hidden="true">
-          <Play />
-        </span>
-      </button>
-
+    <div data-art-rev={artRevision}>
       <section className="section">
         <div className="section-head">
           <div>
             <h2>Descubrir</h2>
-            <p className="note">Lo más escuchado en YouTube Music y tus archivos guardados.</p>
+            <p className="note">Lo más escuchado en YouTube Music y tus canciones guardadas.</p>
           </div>
           <label className="ghost-btn glass upload-pill">
             <Upload />
@@ -108,7 +100,7 @@ export function HomeView() {
                       return;
                     }
                     addLocalTracks(saved);
-                    setUploadNote(`${saved.length} pista(s) guardada(s) en tu móvil.`);
+                    setUploadNote(`${saved.length} pista(s) guardada(s) en tu lista Offline.`);
                     const first = saved[0];
                     if (first) void playTrack(first, saved);
                   })
@@ -118,13 +110,6 @@ export function HomeView() {
           </label>
         </div>
         {uploadNote ? <p className="note">{uploadNote}</p> : null}
-        {localTracks.length > 0 ? (
-          <div className="rail">
-            {localTracks.map((track) => (
-              <TrackCard key={track.id} track={track} queue={localTracks} />
-            ))}
-          </div>
-        ) : null}
         {discoverTracks.length > 0 ? (
           <div className="rail">
             {discoverTracks.map((track) => (
@@ -133,6 +118,25 @@ export function HomeView() {
           </div>
         ) : null}
       </section>
+
+      {offlineTracks.length > 0 ? (
+        <section className="section">
+          <div className="section-head">
+            <div>
+              <h2>Tu música Offline</h2>
+              <p className="note">Lista disponible sin conexión ni datos móviles.</p>
+            </div>
+            <button type="button" className="text-btn" onClick={() => setView("offline")}>
+              Ver todas ({offlineTracks.length})
+            </button>
+          </div>
+          <div className="rail">
+            {offlineTracks.slice(0, 12).map((track) => (
+              <TrackCard key={track.id} track={track} queue={offlineTracks} />
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="section">
         <div className="section-head">

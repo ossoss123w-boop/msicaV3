@@ -1,12 +1,12 @@
 import { useEffect } from "react";
-import { House, Library, ListMusic, Search } from "lucide-react";
+import { Download, House, Library, Search } from "lucide-react";
 import { ensureNativeAudio, setNativeAudioVolume } from "@/lib/native-audio";
+import { syncOfflineArtworksOnBoot } from "@/lib/offline-download";
 import { installMediaSession, next, prev, togglePlay } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
 import { applyVolume, preloadApi } from "@/lib/youtube";
 import { Backdrop } from "@/components/aura/backdrop";
-import { DjView } from "@/components/aura/dj-view";
 import { HomeView } from "@/components/aura/home-view";
 import {
   AlbumsView,
@@ -16,6 +16,8 @@ import {
   PlaylistDetail,
   PlaylistsView,
 } from "@/components/aura/library-view";
+import { OfflineView } from "@/components/aura/offline-view";
+import { OfflineToast } from "@/components/aura/offline-button";
 import { PlayerBar } from "@/components/aura/player-bar";
 import { SearchView } from "@/components/aura/search-view";
 import { Sidebar } from "@/components/aura/sidebar";
@@ -25,7 +27,7 @@ import { OfflineIndicator } from "@/components/pwa-controls";
 const TABS = [
   { id: "home" as const, label: "Inicio", icon: House },
   { id: "search" as const, label: "Buscar", icon: Search },
-  { id: "playlists" as const, label: "Playlists", icon: ListMusic },
+  { id: "offline" as const, label: "Offline", icon: Download },
   { id: "library" as const, label: "Biblioteca", icon: Library },
 ];
 
@@ -49,6 +51,7 @@ export function Shell() {
 
     ensureNativeAudio();
     installMediaSession();
+    void syncOfflineArtworksOnBoot();
     apply();
 
     const kick = () => {
@@ -85,6 +88,7 @@ export function Shell() {
       </a>
       <Backdrop />
       <OfflineIndicator />
+      <OfflineToast />
       <div className={drawer ? "app-shell is-drawer" : "app-shell"}>
         <button type="button" className="drawer-scrim" aria-label="Cerrar menú" onClick={() => setDrawer(false)} />
         <Sidebar />
@@ -93,20 +97,23 @@ export function Shell() {
           <div className="main-scroll">
             {view === "home" ? <HomeView /> : null}
             {view === "search" ? <SearchView /> : null}
+            {view === "offline" ? <OfflineView /> : null}
             {view === "history" ? <HistoryView /> : null}
             {view === "library" ? <LibraryView /> : null}
             {view === "likes" ? <LikesView /> : null}
             {view === "albums" ? <AlbumsView /> : null}
             {view === "playlists" ? <PlaylistsView /> : null}
             {view === "playlist" ? <PlaylistDetail /> : null}
-            {view === "dj" ? <DjView /> : null}
           </div>
         </main>
         <PlayerBar />
         <nav className="tab-bar glass" aria-label="Navegación">
           {TABS.map((tab) => {
             const Icon = tab.icon;
-            const active = view === tab.id || (tab.id === "playlists" && view === "playlist");
+            const active =
+              view === tab.id ||
+              (tab.id === "library" &&
+                (view === "playlists" || view === "playlist" || view === "likes" || view === "history" || view === "albums"));
             return (
               <button
                 key={tab.id}

@@ -1,4 +1,4 @@
-import { AudioLines, Disc3, Heart, History, House, Library, ListMusic, Play } from "lucide-react";
+import { Disc3, Download, Heart, History, House, Library, ListMusic, Play } from "lucide-react";
 import { BRAND } from "@/lib/brand";
 import { tracksFrom } from "@/lib/catalog";
 import { artwork, onArtworkError } from "@/lib/media";
@@ -11,12 +11,12 @@ import { NewPlaylistButton } from "@/components/aura/playlist-dialog";
 
 const NAV: { id: AppView; label: string; icon: typeof House }[] = [
   { id: "home", label: "Inicio", icon: House },
+  { id: "offline", label: "Offline", icon: Download },
   { id: "history", label: "Historial", icon: History },
   { id: "library", label: "Biblioteca", icon: Library },
   { id: "likes", label: "Me gusta", icon: Heart },
   { id: "albums", label: "Álbumes", icon: Disc3 },
   { id: "playlists", label: "Playlists", icon: ListMusic },
-  { id: "dj", label: "DJ", icon: AudioLines },
 ];
 
 export function Sidebar() {

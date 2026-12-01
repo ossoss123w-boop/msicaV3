@@ -1,4 +1,5 @@
 import type { SyntheticEvent } from "react";
+import { getCachedOfflineArtworkUrl } from "./local-library";
 import { formatTime } from "./playback-logic";
 import type { Track } from "./types";
 
@@ -7,7 +8,7 @@ export { formatTime };
 const FALLBACK_ARTWORK = "/pwa-512x512.png?v=3";
 
 function toAbsoluteMediaUrl(url: string): string {
-  if (/^https?:\/\//i.test(url)) return url;
+  if (/^(https?:|blob:|data:)/i.test(url)) return url;
   if (typeof window !== "undefined" && window.location?.origin) {
     try {
       return new URL(url, window.location.origin).href;
@@ -29,6 +30,10 @@ export function artwork(
   idOrTrack: string | Track,
   quality: "hqdefault" | "mqdefault" | "default" = "hqdefault",
 ): string {
+  const id = typeof idOrTrack === "string" ? idOrTrack : idOrTrack.id;
+  const cachedOfflineArt = getCachedOfflineArtworkUrl(id);
+  if (cachedOfflineArt) return cachedOfflineArt;
+
   if (typeof idOrTrack !== "string") {
     if (idOrTrack.artworkUrl) return idOrTrack.artworkUrl;
     if (idOrTrack.engine === "local" || idOrTrack.id.startsWith("local:")) {

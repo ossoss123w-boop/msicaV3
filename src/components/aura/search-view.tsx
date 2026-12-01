@@ -4,13 +4,16 @@ import { searchCatalog } from "@/lib/catalog";
 import { artwork, formatTime, onArtworkError } from "@/lib/media";
 import { playTrack } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
+import { usePrefs } from "@/lib/prefs";
 import type { Track } from "@/lib/types";
+import { OfflineDownloadButton } from "@/components/aura/offline-button";
 
 const SUGGESTIONS = ["Beny Jr", "Quevedo", "Bad Bunny", "Rosalía", "Feid", "The Weeknd"];
 
 export function SearchView() {
   const query = usePlayer((state) => state.query);
   const setQuery = usePlayer((state) => state.setQuery);
+  const offlineTrackIds = usePrefs((state) => state.offlineTrackIds);
   const [results, setResults] = useState<Track[]>([]);
   const [status, setStatus] = useState<"idle" | "loading" | "done">("idle");
   const [note, setNote] = useState<string | null>(null);
@@ -75,17 +78,21 @@ export function SearchView() {
       {status === "done" && results.length === 0 ? <p className="note">Sin resultados para «{query.trim()}».</p> : null}
       <ul className="result-list">
         {results.map((track) => {
-          const isLocal = track.engine === "local" || track.id.startsWith("local:");
+          const isOffline =
+            track.engine === "local" || track.id.startsWith("local:") || offlineTrackIds.includes(track.id);
           return (
             <li key={track.id}>
-              <button type="button" className="result-row glass" onClick={() => void playTrack(track, results)}>
-                <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
-                <span>
-                  <span className="result-title clamp-2">{track.title}</span>
-                  <span className="result-artist">{isLocal ? `${track.artist} · Offline` : track.artist}</span>
-                </span>
-                <span className="result-artist">{track.duration ? formatTime(track.duration) : ""}</span>
-              </button>
+              <div className="track-line glass">
+                <button type="button" className="result-row bare" onClick={() => void playTrack(track, results)}>
+                  <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+                  <span>
+                    <span className="result-title clamp-2">{track.title}</span>
+                    <span className="result-artist">{isOffline ? `${track.artist} · Offline` : track.artist}</span>
+                  </span>
+                  <span className="result-artist">{track.duration ? formatTime(track.duration) : ""}</span>
+                </button>
+                <OfflineDownloadButton track={track} />
+              </div>
             </li>
           );
         })}
