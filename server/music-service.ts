@@ -2,6 +2,7 @@ import { searchCatalog, TRACKS } from "../src/lib/catalog.ts";
 import type { SearchResponse, Track } from "../src/lib/types.ts";
 import {
   isStrictTrackMatch,
+  isUnwantedVariant,
   parseSpotifyEmbed,
   parseSpotifyPathfinderPage,
   parseSpotifyUrl,
@@ -55,17 +56,24 @@ export async function fetchDiscoverTracks(): Promise<Track[]> {
     return trendingCache.tracks;
   }
   try {
-    const [esUrban, popUrban, globalHits] = await Promise.all([
+    const [scEs, scHits, ytEs, ytGlobal] = await Promise.all([
+      searchSoundCloudTracks("Quevedo Beny Jr Morad", 12),
+      searchSoundCloudTracks("Saiko Myke Towers Bad Bunny", 12),
       searchYouTubeMusic("Quevedo Bad Bunny Feid Myke Towers", true),
-      searchYouTubeMusic("Beny Jr Morad Rosalía Rauw Alejandro", true),
       searchYouTubeMusic("The Weeknd Dua Lipa Billie Eilish Travis Scott", true),
     ]);
+    const cleanSc = (list: Track[]) =>
+      list.filter((item) => !isUnwantedVariant("", item.title, item.artist));
+    const scPool1 = cleanSc(scEs);
+    const scPool2 = cleanSc(scHits);
+
     const mixed: Track[] = [];
-    const maxLen = Math.max(esUrban.length, popUrban.length, globalHits.length);
+    const maxLen = Math.max(scPool1.length, scPool2.length, ytEs.length, ytGlobal.length);
     for (let i = 0; i < maxLen; i += 1) {
-      if (esUrban[i]) mixed.push(esUrban[i]!);
-      if (popUrban[i]) mixed.push(popUrban[i]!);
-      if (globalHits[i]) mixed.push(globalHits[i]!);
+      if (scPool1[i]) mixed.push(scPool1[i]!);
+      if (scPool2[i]) mixed.push(scPool2[i]!);
+      if (ytEs[i]) mixed.push(ytEs[i]!);
+      if (ytGlobal[i]) mixed.push(ytGlobal[i]!);
     }
     const tracks = takeUniqueTracks(mixed, 18);
     if (tracks.length > 0) {
@@ -205,30 +213,32 @@ export async function runSearch(query: string): Promise<SearchResponse> {
   const cached = searchCache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.body;
 
-  const [ytMusicTracks, ytHtmlTracks, scTracks, audiusTracks] = await Promise.all([
+  const [scTracks, ytMusicTracks, ytHtmlTracks, audiusTracks] = await Promise.all([
+    searchSoundCloudTracks(query, 20),
     searchYouTubeMusic(query, true),
     searchYouTubeHtml(query),
-    searchSoundCloudTracks(query, 10),
     searchAudiusTracks(query, 8),
   ]);
 
   let combined = rankSearchResults(
     query,
     {
+      sc: scTracks,
       ytMusic: ytMusicTracks,
       ytHtml: ytHtmlTracks,
-      sc: scTracks,
       audius: audiusTracks,
     },
     24,
   );
-  let source: SearchResponse["source"] = ytMusicTracks.length
-    ? "youtube_music"
-    : ytHtmlTracks.length
-      ? "youtube"
-      : audiusTracks.length
-        ? "audius"
-        : "local";
+  let source: SearchResponse["source"] = scTracks.length
+    ? "soundcloud"
+    : ytMusicTracks.length
+      ? "youtube_music"
+      : ytHtmlTracks.length
+        ? "youtube"
+        : audiusTracks.length
+          ? "audius"
+          : "local";
 
   if (combined.length === 0) {
     const fallback = await searchPipedOrInvidiousFallback(query);
@@ -239,17 +249,12 @@ export async function runSearch(query: string): Promise<SearchResponse> {
   }
 
   if (combined.length > 0) {
-    const hasSecondary = Boolean(ytHtmlTracks.length || scTracks.length || audiusTracks.length);
+    const activeSources = [scTracks.length, ytMusicTracks.length, ytHtmlTracks.length, audiusTracks.length].filter(
+      (n) => n > 0,
+    ).length;
     const body: SearchResponse = {
       results: combined,
-      source:
-        ytMusicTracks.length && hasSecondary
-          ? "mixed"
-          : ytMusicTracks.length
-            ? "youtube_music"
-            : scTracks.length && !ytMusicTracks.length && !ytHtmlTracks.length && !audiusTracks.length
-              ? "soundcloud"
-              : source,
+      source: activeSources > 1 ? "mixed" : source,
     };
     searchCache.set(key, { at: Date.now(), body });
     return body;
@@ -290,9 +295,9 @@ async function resolveSpotifyTrack(target: SpotifyTrackInput): Promise<Track | n
     return exactLocal;
   }
 
-  const [ytMusicHits, scHits, audHits] = await Promise.all([
+  const [scHits, ytMusicHits, audHits] = await Promise.all([
+    searchSoundCloudTracks(cleanQuery, 12),
     searchYouTubeMusic(query, true),
-    searchSoundCloudTracks(cleanQuery, 8),
     searchAudiusTracks(cleanQuery, 6),
   ]);
 

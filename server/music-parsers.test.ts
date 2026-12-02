@@ -252,7 +252,7 @@ test("stripFeatTag preserves song titles following Artist ft Artist2 - Song Titl
   assert.equal(stripFeatTag("Que Dirá? feat. Morad"), "Que Dirá?");
 });
 
-test("rankSearchResults puts exact Spanish song/artist queries at top despite stopwords and aliases", () => {
+test("rankSearchResults puts SoundCloud primary matches first with YouTube Music immediately behind", () => {
   const ranked = rankSearchResults("freestyle de benny junior", {
     ytMusic: [
       { id: "m1", title: "Mariachi", artist: "Beny Jr", duration: 155, engine: "youtube" },
@@ -266,8 +266,39 @@ test("rankSearchResults puts exact Spanish song/artist queries at top despite st
     sc: [{ id: "sc:1", title: "Freestyle", artist: "Beny Jr.", duration: 102, engine: "stream" }],
   });
   assert.equal(ranked[0]?.title, "Freestyle");
-  assert.equal(ranked[0]?.id, "f1");
-  assert.equal(ranked[1]?.id, "sc:1");
+  assert.equal(ranked[0]?.id, "sc:1");
+  assert.equal(ranked[1]?.id, "f1");
+
+  const ytFallbackOnly = rankSearchResults("freestyle de benny junior", {
+    ytMusic: [
+      { id: "m1", title: "Mariachi", artist: "Beny Jr", duration: 155, engine: "youtube" },
+      { id: "f1", title: "Freestyle", artist: "Beny Jr", duration: 103, engine: "youtube" },
+    ],
+    ytHtml: [],
+    sc: [{ id: "sc:sp", title: "Freestyle (speed up)", artist: "fan", duration: 138, engine: "stream" }],
+  });
+  assert.equal(ytFallbackOnly[0]?.id, "f1");
+
+  const spanishArtistQuery = rankSearchResults("morad que diras", {
+    ytMusic: [
+      { id: "ytm1", title: "Que Dirá?", artist: "Morad", duration: 192, engine: "youtube" },
+    ],
+    ytHtml: [
+      { id: "yth1", title: "Morad - Que Dirá? (Video Oficial)", artist: "Morad", duration: 194, engine: "youtube" },
+    ],
+    sc: [
+      { id: "sc:901", title: "Que Dirá", artist: "Morad", duration: 191, engine: "stream" },
+    ],
+  });
+  assert.equal(spanishArtistQuery[0]?.id, "sc:901");
+  assert.equal(spanishArtistQuery[1]?.id, "ytm1");
+
+  const emptySoundCloudFallback = rankSearchResults("quevedo columbia", {
+    ytMusic: [{ id: "ytm_col", title: "Columbia", artist: "Quevedo", duration: 186, engine: "youtube" }],
+    ytHtml: [],
+    sc: [],
+  });
+  assert.equal(emptySoundCloudFallback[0]?.id, "ytm_col");
 });
 
 test("isStrictTrackMatch accepts real collabs/chapter tags while rejecting variants and wrong songs", () => {

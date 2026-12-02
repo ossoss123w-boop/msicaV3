@@ -1,4 +1,5 @@
 import {
+  findYouTubeFallbackVideoId,
   resolveNativeStreamApi,
   searchTracksApi,
   type ResolvedStreamInfo,
@@ -148,6 +149,9 @@ function clearBgResumeTimers() {
   }
 }
 
+const fallbackYtIds = new Map<string, string>();
+const loadedYoutubeVideoIds = new Map<string, string>();
+
 function getCachedResolvedStream(track: Track): ResolvedStreamInfo | null {
   const hit = resolvedStreamCache.get(track.id);
   if (!hit) return null;
@@ -168,6 +172,9 @@ async function resolveAndCacheStream(track: Track): Promise<ResolvedStreamInfo |
   const task = resolveNativeStreamApi(track)
     .then((info) => {
       if (info) {
+        if (info.fallbackYtId) {
+          fallbackYtIds.set(track.id, info.fallbackYtId);
+        }
         resolvedStreamCache.set(track.id, { at: Date.now(), info });
       }
       return info;
@@ -412,7 +419,20 @@ async function resolveDirectLocalOrExternal(track: Track): Promise<ResolvedStrea
 }
 
 function canFallbackToYoutube(track: Track): boolean {
-  return !track.id.startsWith("sc:") && !track.id.startsWith("audius:") && !track.id.startsWith("local:");
+  return track.engine !== "local" && !track.id.startsWith("local:");
+}
+
+function isDirectYoutubeTrackId(id: string): boolean {
+  return /^[A-Za-z0-9_-]{10,12}$/.test(id);
+}
+
+async function resolveYoutubeFallbackId(track: Track): Promise<string | null> {
+  if (isDirectYoutubeTrackId(track.id)) return track.id;
+  const cached = fallbackYtIds.get(track.id);
+  if (cached) return cached;
+  const found = await findYouTubeFallbackVideoId(track);
+  if (found) fallbackYtIds.set(track.id, found);
+  return found;
 }
 
 async function arm(track: Track) {
@@ -436,6 +456,7 @@ async function arm(track: Track) {
     if (direct) {
       activeEngine = "native";
       loadedNativeTrackId = track.id;
+      loadedYoutubeVideoIds.delete(track.id);
       stopTicker();
       pauseVideo();
       holdPause(3200);
@@ -472,6 +493,7 @@ async function arm(track: Track) {
     if (resolved) {
       activeEngine = "native";
       loadedNativeTrackId = track.id;
+      loadedYoutubeVideoIds.delete(track.id);
       stopTicker();
       pauseVideo();
       holdPause(3200);
@@ -536,14 +558,21 @@ async function arm(track: Track) {
       throw new Error("Esta pista no tiene fuente de audio disponible ahora.");
     }
 
+    const ytId = await resolveYoutubeFallbackId(track);
+    if (serial !== armSerial) return;
+    if (!ytId) {
+      throw new Error("Esta pista no tiene fuente de audio disponible ahora.");
+    }
+
     activeEngine = "youtube";
     loadedNativeTrackId = null;
+    loadedYoutubeVideoIds.set(track.id, ytId);
     pauseNativeAudio();
     syncSession(track, true, true);
     maybeStartKeepalive();
     await ensurePlayer();
     if (serial !== armSerial) return;
-    loadAndPlay(track.id);
+    loadAndPlay(ytId);
     ensureYtBgWatchdog();
     prefetchNextStream();
   } finally {
@@ -640,7 +669,8 @@ export async function togglePlay() {
       await playNativeAudio();
       return;
     }
-    if (activeEngine === "youtube" && getLoadedId() === track.id && !needsNativeStreamResolution(track)) {
+    const loadedYtId = loadedYoutubeVideoIds.get(track.id) ?? track.id;
+    if (activeEngine === "youtube" && getLoadedId() === loadedYtId) {
       syncSession(track, true);
       maybeStartKeepalive();
       await ensurePlayer();
@@ -750,7 +780,7 @@ function onEnded() {
       syncSession(track, true);
     } else {
       maybeStartKeepalive();
-      loadAndPlay(track.id);
+      loadAndPlay(loadedYoutubeVideoIds.get(track.id) ?? track.id);
       syncSession(track, true);
     }
     return;
@@ -972,15 +1002,49 @@ setNativeAudioHooks({
     if (track && loadedNativeTrackId === track.id && canFallbackToYoutube(track)) {
       resolvedStreamCache.delete(track.id);
       loadedNativeTrackId = null;
-      activeEngine = "youtube";
-      syncSession(track, true, true);
-      maybeStartKeepalive();
-      void ensurePlayer().then(() => {
-        if (activeEngine === "youtube" && currentTrack()?.id === track.id) {
-          loadAndPlay(track.id);
-          ensureYtBgWatchdog();
+      syncKeepaliveForPhase("resolving", "native");
+      void (async () => {
+        const ytId = await resolveYoutubeFallbackId(track);
+        if (currentTrack()?.id !== track.id || userPaused) return;
+        if (ytId) {
+          // Try native YouTube stream first (Android / proxy) if track wasn't already YT
+          if (track.id !== ytId) {
+            const nativeYt = await resolveNativeStreamApi({ ...track, id: ytId }).catch(() => null);
+            if (currentTrack()?.id !== track.id || userPaused) return;
+            if (nativeYt?.url) {
+              try {
+                loadedNativeTrackId = track.id;
+                holdPause(3200);
+                syncKeepaliveForPhase("loading", "native");
+                await loadAndPlayNativeAudio(nativeYt.url, nativeYt.kind);
+                if (currentTrack()?.id === track.id) {
+                  const { volume, muted } = usePrefs.getState();
+                  setNativeAudioVolume(muted ? 0 : volume);
+                  ensureNativeBgWatchdog();
+                  syncSession(track, true, true);
+                }
+                return;
+              } catch {
+                loadedNativeTrackId = null;
+              }
+            }
+          }
+
+          activeEngine = "youtube";
+          loadedYoutubeVideoIds.set(track.id, ytId);
+          syncSession(track, true, true);
+          maybeStartKeepalive();
+          await ensurePlayer();
+          if (activeEngine === "youtube" && currentTrack()?.id === track.id && !userPaused) {
+            loadAndPlay(ytId);
+            ensureYtBgWatchdog();
+          }
+          return;
         }
-      });
+        stopBgKeepalive();
+        usePlayer.setState({ playing: false, error: message });
+        syncSession(track, false);
+      })();
       return;
     }
     stopBgKeepalive();
@@ -1042,6 +1106,8 @@ setPlayerHooks({
     const track = currentTrack();
     if (track && (code === 101 || code === 150 || code === 153)) {
       unembeddableIds.add(track.id);
+      const activeYtId = loadedYoutubeVideoIds.get(track.id);
+      if (activeYtId) unembeddableIds.add(activeYtId);
       const slotKey = `${track.title.toLowerCase()}::${track.artist.toLowerCase()}`;
       const attempts = recoveryCounts.get(slotKey) ?? 0;
       if (attempts < 3) {
@@ -1050,9 +1116,13 @@ setPlayerHooks({
         void searchTracksApi(q)
           .then((res) => {
             if (currentTrack()?.id !== track.id) return;
-            const alt = res.results.find(
+            const strictMatches = res.results.filter(
               (item) => !unembeddableIds.has(item.id) && isStrictClientTrackMatch(track, item),
             );
+            const alt =
+              (track.id.startsWith("sc:")
+                ? strictMatches.find((item) => !item.id.startsWith("sc:"))
+                : undefined) ?? strictMatches[0];
             if (!alt) throw new Error("no-alt");
             const { queue, index } = usePlayer.getState();
             const nextQueue = [...queue];

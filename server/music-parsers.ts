@@ -801,7 +801,7 @@ export function scoreSearchCandidate(
   ) {
     score += 85;
   } else if (artistFold === foldedQuery) {
-    score += source === "ytMusic" ? 65 : 30;
+    score += source === "sc" ? 68 : source === "ytMusic" ? 52 : 30;
   }
 
   if (titleWordHits > 0) {
@@ -815,25 +815,23 @@ export function scoreSearchCandidate(
     }
   }
 
-  if (source === "ytMusic") {
-    score += 32 + Math.max(0, 18 - posInSource);
-  } else if (source === "ytHtml") {
-    score += 18 + Math.max(0, 14 - posInSource * 1.5);
+  if (source === "sc") {
+    score += 42 + Math.max(0, 18 - posInSource);
+  } else if (source === "ytMusic") {
+    score += 28 + Math.max(0, 14 - posInSource);
   } else if (source === "audius") {
-    score += 20 + Math.max(0, 12 - posInSource);
+    score += 20 + Math.max(0, 10 - posInSource);
   } else {
-    score += 19 + Math.max(0, 12 - posInSource);
+    score += 18 + Math.max(0, 12 - posInSource * 1.5);
   }
 
   const unwantedVariant = isUnwantedVariant(query, track.title, track.artist);
   if (unwantedVariant) {
     score -= 115;
-  } else if (
-    (source === "sc" || source === "audius") &&
-    exactWordHits === tokens.length &&
-    titleWordHits > 0
-  ) {
-    score += 14;
+  } else if (source === "sc" && exactWordHits === tokens.length && titleWordHits > 0) {
+    score += 24;
+  } else if (source === "audius" && exactWordHits === tokens.length && titleWordHits > 0) {
+    score += 10;
   }
 
   if (source === "ytHtml" && /\b(lyrics|letra|posting|sub\s*espanol|traducida)\b/i.test(`${track.title} ${track.artist}`)) {
@@ -880,9 +878,9 @@ export function rankSearchResults(
     }
   };
 
+  pushPool(pools.sc, "sc");
   pushPool(pools.ytMusic, "ytMusic");
   pushPool(pools.ytHtml, "ytHtml");
-  pushPool(pools.sc, "sc");
   pushPool(pools.audius ?? [], "audius");
 
   scored.sort((a, b) => b.score - a.score || a.order - b.order);

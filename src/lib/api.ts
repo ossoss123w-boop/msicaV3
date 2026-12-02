@@ -213,6 +213,7 @@ export type ResolvedStreamInfo = {
   url: string;
   kind: ResolvedStreamKind;
   source?: string;
+  fallbackYtId?: string;
 };
 
 async function resolveAudiusClientFallback(track: Track, signal?: AbortSignal): Promise<ResolvedStreamInfo | null> {
@@ -234,14 +235,14 @@ async function resolveAudiusClientFallback(track: Track, signal?: AbortSignal): 
 }
 
 async function resolveAndroidNativeYouTube(
-  track: Track,
+  ytVideoId: string,
   signal?: AbortSignal,
 ): Promise<ResolvedStreamInfo | null> {
-  if (!YT_ID_RE.test(track.id)) return null;
+  if (!YT_ID_RE.test(ytVideoId)) return null;
   const resolver = getByMontaNativeBridge()?.resolveYouTubeAudio;
   if (!resolver) return null;
   try {
-    const res = await fetch(`/__bymonta_yt_resolve__?id=${encodeURIComponent(track.id)}`, { signal });
+    const res = await fetch(`/__bymonta_yt_resolve__?id=${encodeURIComponent(ytVideoId)}`, { signal });
     if (res.ok) {
       const parsed = (await res.json().catch(() => null)) as {
         url?: string | null;
@@ -249,18 +250,28 @@ async function resolveAndroidNativeYouTube(
         source?: string;
       } | null;
       if (parsed?.url && parsed?.kind) {
-        return { url: parsed.url, kind: parsed.kind, source: parsed.source ?? "android_native_yt" };
+        return {
+          url: parsed.url,
+          kind: parsed.kind,
+          source: parsed.source ?? "android_native_yt",
+          fallbackYtId: ytVideoId,
+        };
       }
     }
   } catch {
     if (signal?.aborted) return null;
   }
   try {
-    const raw = resolver(track.id);
+    const raw = resolver(ytVideoId);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { url?: string; kind?: ResolvedStreamKind; source?: string };
     if (parsed?.url && parsed?.kind) {
-      return { url: parsed.url, kind: parsed.kind, source: parsed.source ?? "android_native_yt" };
+      return {
+        url: parsed.url,
+        kind: parsed.kind,
+        source: parsed.source ?? "android_native_yt",
+        fallbackYtId: ytVideoId,
+      };
     }
   } catch {
     /* ignore native resolver failure */
@@ -272,6 +283,13 @@ export async function resolveNativeStreamApi(
   track: Track,
   signal?: AbortSignal,
 ): Promise<ResolvedStreamInfo | null> {
+  let fallbackYtId = YT_ID_RE.test(track.id) ? track.id : undefined;
+
+  const controller = new AbortController();
+  const timer = typeof window !== "undefined" ? window.setTimeout(() => controller.abort(), 5200) : 0;
+  const onAbort = () => controller.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+
   try {
     const params = new URLSearchParams({
       id: track.id,
@@ -279,29 +297,62 @@ export async function resolveNativeStreamApi(
       artist: track.artist,
       duration: String(Math.max(0, Math.round(track.duration || 0))),
     });
-    const res = await fetch(apiUrl(`/api/stream/resolve?${params.toString()}`), { signal });
+    const res = await fetch(apiUrl(`/api/stream/resolve?${params.toString()}`), { signal: controller.signal });
     const ct = res.headers.get("content-type") ?? "";
     if (res.ok && ct.includes("json")) {
-      const body = (await res.json()) as { url?: string | null; kind?: ResolvedStreamKind | null; source?: string };
+      const body = (await res.json()) as {
+        url?: string | null;
+        kind?: ResolvedStreamKind | null;
+        source?: string;
+        fallbackYtId?: string;
+      };
+      if (body?.fallbackYtId && YT_ID_RE.test(body.fallbackYtId)) {
+        fallbackYtId = body.fallbackYtId;
+      }
       if (body?.url && body?.kind) {
-        return { url: apiUrl(body.url), kind: body.kind, source: body.source };
+        return {
+          url: apiUrl(body.url),
+          kind: body.kind,
+          source: body.source,
+          ...(fallbackYtId ? { fallbackYtId } : {}),
+        };
       }
     }
   } catch {
     if (signal?.aborted) return null;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    if (timer) window.clearTimeout(timer);
   }
 
   // Fallback 1 (Android APK): resolve YouTube audio directly from the user's phone IP
-  const androidNative = await resolveAndroidNativeYouTube(track, signal);
-  if (androidNative) return androidNative;
+  if (fallbackYtId && !signal?.aborted) {
+    const androidNative = await resolveAndroidNativeYouTube(fallbackYtId, signal);
+    if (androidNative) return androidNative;
+  }
 
   // Fallback 2 (Web + Mobile): CORS-open Audius track match
   if (!signal?.aborted) {
     const audius = await resolveAudiusClientFallback(track, signal);
-    if (audius) return audius;
+    if (audius) return { ...audius, ...(fallbackYtId ? { fallbackYtId } : {}) };
   }
 
   return null;
+}
+
+export async function findYouTubeFallbackVideoId(track: Track): Promise<string | null> {
+  if (YT_ID_RE.test(track.id)) return track.id;
+  const q = `${track.title} ${track.artist}`.replace(/\s+/g, " ").trim().slice(0, 120);
+  if (!q) return null;
+  try {
+    const res = await searchTracksApi(q);
+    const ytHits = res.results.filter((item) => YT_ID_RE.test(item.id));
+    if (!ytHits.length) return null;
+    const strict = ytHits.find((item) => isStrictClientTrackMatch(track, item));
+    return (strict ?? ytHits[0])?.id ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export type SpotifyImportProgress = {

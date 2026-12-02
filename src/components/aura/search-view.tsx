@@ -58,7 +58,7 @@ export function SearchView() {
     return (
       <div>
         <h2>Buscar</h2>
-        <p className="note">Busca cualquier canción, álbum o artista en YouTube Music y YouTube.</p>
+        <p className="note">Busca cualquier canción, álbum o artista en SoundCloud, YouTube Music y YouTube.</p>
         <div className="chips">
           {SUGGESTIONS.map((name) => (
             <button key={name} type="button" className="chip" onClick={() => setQuery(name)}>

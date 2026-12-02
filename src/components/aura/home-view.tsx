@@ -78,7 +78,7 @@ export function HomeView() {
         <div className="section-head">
           <div>
             <h2>Descubrir</h2>
-            <p className="note">Lo más escuchado en YouTube Music y tus canciones guardadas.</p>
+            <p className="note">Lo más escuchado en SoundCloud, YouTube Music y tus canciones guardadas.</p>
           </div>
           <label className="ghost-btn glass upload-pill">
             <Upload />
