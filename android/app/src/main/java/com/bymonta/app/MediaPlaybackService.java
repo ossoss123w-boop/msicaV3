@@ -431,7 +431,7 @@ public class MediaPlaybackService extends Service {
             .setContentTitle(currentTitle)
             .setContentText(currentArtist)
             .setSubText("BY MONTA")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_bymonta)
             .setContentIntent(contentIntent)
             .setDeleteIntent(deleteIntent)
             .setOngoing(isPlaying)

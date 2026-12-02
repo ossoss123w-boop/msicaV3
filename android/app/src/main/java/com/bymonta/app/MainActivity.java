@@ -49,6 +49,7 @@ public class MainActivity extends BridgeActivity {
 
     private boolean serviceStarted = false;
     private boolean mediaPlaying = false;
+    private volatile boolean activityInForeground = true;
     private long lastServicePushMs = 0L;
     private double lastPushedPosSec = 0.0;
     private String lastPushKey = "";
@@ -123,6 +124,31 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        activityInForeground = true;
+        if (mediaPlaying && this.bridge != null && this.bridge.getWebView() != null) {
+            try {
+                this.bridge.getWebView().onResume();
+                this.bridge.getWebView().resumeTimers();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && mediaPlaying && this.bridge != null && this.bridge.getWebView() != null) {
+            try {
+                this.bridge.getWebView().onResume();
+                this.bridge.getWebView().resumeTimers();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
     public void onPause() {
         super.onPause();
         if (mediaPlaying && this.bridge != null && this.bridge.getWebView() != null) {
@@ -136,6 +162,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onStop() {
+        activityInForeground = false;
         super.onStop();
         if (mediaPlaying && this.bridge != null && this.bridge.getWebView() != null) {
             try {
@@ -177,7 +204,8 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
 
-            String stateKey = playing + "::" + safeTitle + "::" + safeArtist + "::" + safeArt;
+            long durSecRounded = Double.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec) : 0L;
+            String stateKey = playing + "::" + safeTitle + "::" + safeArtist + "::" + safeArt + "::" + durSecRounded;
             long now = System.currentTimeMillis();
             double elapsedSec = lastServicePushMs > 0L ? (now - lastServicePushMs) / 1000.0 : 0.0;
             double expectedPos = playing ? lastPushedPosSec + elapsedSec : lastPushedPosSec;
@@ -584,6 +612,11 @@ public class MainActivity extends BridgeActivity {
             double durationSec
         ) {
             updatePlaybackService(playing, title, artist, artworkUrl, positionSec, durationSec);
+        }
+
+        @JavascriptInterface
+        public boolean isAppInBackground() {
+            return !activityInForeground;
         }
 
         @JavascriptInterface

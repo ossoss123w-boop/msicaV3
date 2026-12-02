@@ -121,12 +121,44 @@ export function buildSilentWavBytes(durationSeconds = 1): Uint8Array {
 export function shouldIgnoreBackgroundPause(params: {
   userPaused: boolean;
   isHidden: boolean;
+  isNativeBackground?: boolean;
   holdActive: boolean;
   recentlyHidden: boolean;
 }): boolean {
   if (params.holdActive) return true;
   if (params.userPaused) return false;
-  return params.isHidden || params.recentlyHidden;
+  return params.isHidden || Boolean(params.isNativeBackground) || params.recentlyHidden;
+}
+
+export function shouldRunKeepaliveDuringTransition(params: {
+  isIOS: boolean;
+  userPaused: boolean;
+  playing: boolean;
+  engine: "native" | "youtube";
+  phase: "resolving" | "loading" | "playing" | "stalled" | "stopped";
+}): boolean {
+  if (params.isIOS || params.userPaused || !params.playing) return false;
+  if (params.engine === "youtube") {
+    return params.phase !== "stopped";
+  }
+  return params.phase === "resolving" || params.phase === "loading" || params.phase === "stalled";
+}
+
+export function shouldResumeNativeTrackOnForeground(params: {
+  engine: "native" | "youtube";
+  playing: boolean;
+  userPaused: boolean;
+  loadedTrackId: string | null;
+  currentTrackId: string | null;
+  audioPaused: boolean;
+}): "play" | "arm" | "none" {
+  if (params.engine !== "native" || !params.playing || params.userPaused || !params.currentTrackId) {
+    return "none";
+  }
+  if (params.loadedTrackId !== params.currentTrackId) {
+    return "arm";
+  }
+  return params.audioPaused ? "play" : "none";
 }
 
 export function isIOSUserAgent(ua: string, maxTouchPoints = 0): boolean {

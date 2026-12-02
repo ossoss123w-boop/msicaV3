@@ -13,6 +13,8 @@ import {
   isStrictClientTrackMatch,
   needsNativeStreamResolution,
   shouldIgnoreBackgroundPause,
+  shouldResumeNativeTrackOnForeground,
+  shouldRunKeepaliveDuringTransition,
   shouldUseNativeHls,
   shuffleQueuePreservingCurrent,
 } from "./playback-logic.ts";
@@ -109,6 +111,136 @@ test("shouldIgnoreBackgroundPause protects playback during backgrounding unless 
   assert.equal(
     shouldIgnoreBackgroundPause({ userPaused: false, isHidden: false, holdActive: true, recentlyHidden: false }),
     true,
+  );
+  assert.equal(
+    shouldIgnoreBackgroundPause({
+      userPaused: false,
+      isHidden: false,
+      isNativeBackground: true,
+      holdActive: false,
+      recentlyHidden: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldIgnoreBackgroundPause({
+      userPaused: true,
+      isHidden: false,
+      isNativeBackground: true,
+      holdActive: false,
+      recentlyHidden: false,
+    }),
+    false,
+  );
+});
+
+test("shouldRunKeepaliveDuringTransition keeps silent bridge active across native resolving/loading/stalls on non-iOS", () => {
+  assert.equal(
+    shouldRunKeepaliveDuringTransition({
+      isIOS: false,
+      userPaused: false,
+      playing: true,
+      engine: "native",
+      phase: "resolving",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRunKeepaliveDuringTransition({
+      isIOS: false,
+      userPaused: false,
+      playing: true,
+      engine: "native",
+      phase: "loading",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRunKeepaliveDuringTransition({
+      isIOS: false,
+      userPaused: false,
+      playing: true,
+      engine: "native",
+      phase: "stalled",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRunKeepaliveDuringTransition({
+      isIOS: false,
+      userPaused: false,
+      playing: true,
+      engine: "native",
+      phase: "playing",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRunKeepaliveDuringTransition({
+      isIOS: true,
+      userPaused: false,
+      playing: true,
+      engine: "native",
+      phase: "loading",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRunKeepaliveDuringTransition({
+      isIOS: false,
+      userPaused: true,
+      playing: false,
+      engine: "youtube",
+      phase: "playing",
+    }),
+    false,
+  );
+});
+
+test("shouldResumeNativeTrackOnForeground distinguishes play vs re-arm vs none", () => {
+  assert.equal(
+    shouldResumeNativeTrackOnForeground({
+      engine: "native",
+      playing: true,
+      userPaused: false,
+      loadedTrackId: "t2",
+      currentTrackId: "t2",
+      audioPaused: true,
+    }),
+    "play",
+  );
+  assert.equal(
+    shouldResumeNativeTrackOnForeground({
+      engine: "native",
+      playing: true,
+      userPaused: false,
+      loadedTrackId: "t1",
+      currentTrackId: "t2",
+      audioPaused: true,
+    }),
+    "arm",
+  );
+  assert.equal(
+    shouldResumeNativeTrackOnForeground({
+      engine: "native",
+      playing: true,
+      userPaused: false,
+      loadedTrackId: "t2",
+      currentTrackId: "t2",
+      audioPaused: false,
+    }),
+    "none",
+  );
+  assert.equal(
+    shouldResumeNativeTrackOnForeground({
+      engine: "native",
+      playing: true,
+      userPaused: true,
+      loadedTrackId: "t2",
+      currentTrackId: "t2",
+      audioPaused: true,
+    }),
+    "none",
   );
 });
 
