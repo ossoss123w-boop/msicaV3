@@ -1,6 +1,7 @@
 import { searchCatalog, TRACKS } from "../src/lib/catalog.ts";
 import type { SearchResponse, Track } from "../src/lib/types.ts";
 import {
+  isStrictTrackMatch,
   parseSpotifyEmbed,
   parseSpotifyPathfinderPage,
   parseSpotifyUrl,
@@ -9,6 +10,7 @@ import {
   pickBestMatch,
   rankSearchResults,
   splitCredit,
+  stripFeatTag,
   takeUniqueTracks,
   type SpotifyTrackInput,
 } from "./music-parsers.ts";
@@ -264,10 +266,14 @@ export async function runSearch(query: string): Promise<SearchResponse> {
 }
 
 async function resolveSpotifyTrack(target: SpotifyTrackInput): Promise<Track | null> {
+  const baseTitle = stripFeatTag(target.title) || target.title.trim();
+  const primaryArtist =
+    target.artist.split(/[,/&]|\b(?:ft\.?|feat\.?|featuring|with|con|x)\b/i)[0]?.trim() ?? target.artist.trim();
   const query = `${target.title} ${target.artist}`.replace(/\s+/g, " ").trim().slice(0, 120);
+  const cleanQuery = `${baseTitle} ${primaryArtist}`.replace(/\s+/g, " ").trim().slice(0, 120) || query;
   if (!query) return null;
 
-  const cacheKey = query.toLowerCase();
+  const cacheKey = `${query.toLowerCase()}::${target.durationSec ?? 0}`;
   const cached = trackMatchCache.get(cacheKey);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.track;
 
@@ -284,21 +290,46 @@ async function resolveSpotifyTrack(target: SpotifyTrackInput): Promise<Track | n
     return exactLocal;
   }
 
-  let candidates = await searchYouTubeMusic(query, true);
-  if (candidates.length === 0) {
-    candidates = await searchYouTubeHtml(query);
+  const [ytMusicHits, scHits, audHits] = await Promise.all([
+    searchYouTubeMusic(query, true),
+    searchSoundCloudTracks(cleanQuery, 8),
+    searchAudiusTracks(cleanQuery, 6),
+  ]);
+
+  let ytCandidates = ytMusicHits;
+  if (ytCandidates.length === 0) {
+    ytCandidates = await searchYouTubeHtml(query);
   }
-  if (candidates.length === 0) {
-    const [scHits, audHits] = await Promise.all([
-      searchSoundCloudTracks(query, 6),
-      searchAudiusTracks(query, 6),
-    ]);
-    candidates = [...scHits, ...audHits];
+  if (ytCandidates.length === 0 && scHits.length === 0 && audHits.length === 0) {
+    ytCandidates = await searchPipedOrInvidiousFallback(query);
   }
-  if (candidates.length === 0) {
-    candidates = await searchPipedOrInvidiousFallback(query);
+
+  const strictYt = ytCandidates.filter((cand) => isStrictTrackMatch(target, cand));
+  const bestYt =
+    (strictYt.length > 0 ? pickBestMatch(target, strictYt) : pickBestMatch(target, ytCandidates)) ?? null;
+
+  const strictNative = [...scHits, ...audHits].filter((cand) => isStrictTrackMatch(target, cand));
+  if (strictNative.length > 0) {
+    const bestNative = pickBestMatch(target, strictNative);
+    if (bestNative) {
+      const upgraded: Track = {
+        ...bestNative,
+        title: target.title.trim(),
+        artist: target.artist.trim() || bestNative.artist,
+        artworkUrl: bestYt?.artworkUrl ?? bestNative.artworkUrl,
+      };
+      trackMatchCache.set(cacheKey, { at: Date.now(), track: upgraded });
+      return upgraded;
+    }
   }
-  const best = pickBestMatch(target, candidates) ?? local[0] ?? null;
+
+  const best = bestYt
+    ? {
+        ...bestYt,
+        title: target.title.trim() || bestYt.title,
+        artist: target.artist.trim() || bestYt.artist,
+      }
+    : (local[0] ?? null);
   trackMatchCache.set(cacheKey, { at: Date.now(), track: best });
   return best;
 }

@@ -18,6 +18,14 @@ type AudiusClientRow = {
 function getByMontaNativeBridge():
   | {
       notifyPlayback?: (playing: boolean, title: string, artist: string) => void;
+      notifyPlaybackState?: (
+        playing: boolean,
+        title: string,
+        artist: string,
+        artworkUrl: string,
+        positionSec: number,
+        durationSec: number,
+      ) => void;
       resolveYouTubeAudio?: (videoId: string) => string;
     }
   | undefined {
@@ -26,6 +34,14 @@ function getByMontaNativeBridge():
     window as unknown as {
       ByMontaNative?: {
         notifyPlayback?: (playing: boolean, title: string, artist: string) => void;
+        notifyPlaybackState?: (
+          playing: boolean,
+          title: string,
+          artist: string,
+          artworkUrl: string,
+          positionSec: number,
+          durationSec: number,
+        ) => void;
         resolveYouTubeAudio?: (videoId: string) => string;
       };
     }
@@ -217,10 +233,28 @@ async function resolveAudiusClientFallback(track: Track, signal?: AbortSignal): 
   return { url: match.streamUrl, kind: "mp3", source: "audius_client" };
 }
 
-function resolveAndroidNativeYouTube(track: Track): ResolvedStreamInfo | null {
+async function resolveAndroidNativeYouTube(
+  track: Track,
+  signal?: AbortSignal,
+): Promise<ResolvedStreamInfo | null> {
   if (!YT_ID_RE.test(track.id)) return null;
   const resolver = getByMontaNativeBridge()?.resolveYouTubeAudio;
   if (!resolver) return null;
+  try {
+    const res = await fetch(`/__bymonta_yt_resolve__?id=${encodeURIComponent(track.id)}`, { signal });
+    if (res.ok) {
+      const parsed = (await res.json().catch(() => null)) as {
+        url?: string | null;
+        kind?: ResolvedStreamKind | null;
+        source?: string;
+      } | null;
+      if (parsed?.url && parsed?.kind) {
+        return { url: parsed.url, kind: parsed.kind, source: parsed.source ?? "android_native_yt" };
+      }
+    }
+  } catch {
+    if (signal?.aborted) return null;
+  }
   try {
     const raw = resolver(track.id);
     if (!raw) return null;
@@ -258,7 +292,7 @@ export async function resolveNativeStreamApi(
   }
 
   // Fallback 1 (Android APK): resolve YouTube audio directly from the user's phone IP
-  const androidNative = resolveAndroidNativeYouTube(track);
+  const androidNative = await resolveAndroidNativeYouTube(track, signal);
   if (androidNative) return androidNative;
 
   // Fallback 2 (Web + Mobile): CORS-open Audius track match
@@ -298,7 +332,7 @@ export async function importSpotifyPlaylistApi(
   if (extractRes.ok && extractType.includes("application/json")) {
     const extracted = (await extractRes.json().catch(() => ({}))) as {
       name?: string;
-      items?: Array<{ title: string; artist: string }>;
+      items?: Array<{ title: string; artist: string; durationSec?: number }>;
       total?: number;
       error?: string;
     };
@@ -337,7 +371,13 @@ export async function importSpotifyPlaylistApi(
           // Fallback directo desde el cliente si una petición concreta fallase
           for (const item of batch) {
             const fallback = await clientDirectSearchFallback(`${item.title} ${item.artist}`);
-            const hit = fallback.results[0];
+            const strictHit = fallback.results.find((cand) =>
+              isStrictClientTrackMatch(
+                { id: "", title: item.title, artist: item.artist, duration: item.durationSec ?? 0 },
+                cand,
+              ),
+            );
+            const hit = strictHit ?? fallback.results[0];
             if (hit && !seen.has(hit.id)) {
               seen.add(hit.id);
               collected.push(hit);

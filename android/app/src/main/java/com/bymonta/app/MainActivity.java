@@ -1,6 +1,8 @@
 package com.bymonta.app;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -15,8 +17,11 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -31,7 +36,6 @@ public class MainActivity extends BridgeActivity {
 
     private static final Pattern YT_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{10,12}$");
     private static final long YT_CACHE_TTL_MS = 12L * 60L * 1000L;
-    private static final long STOP_DEBOUNCE_MS = 2500L;
 
     private static final String OCULUS_VR_UA =
         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
@@ -40,9 +44,14 @@ public class MainActivity extends BridgeActivity {
     private static final String ANDROID_TEST_UA =
         "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip";
 
-    private boolean serviceRunning = false;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Runnable pendingStopRunnable = this::stopPlaybackServiceNow;
+    private static volatile WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
+    private static final Handler sharedMainHandler = new Handler(Looper.getMainLooper());
+
+    private boolean serviceStarted = false;
+    private boolean mediaPlaying = false;
+    private long lastServicePushMs = 0L;
+    private double lastPushedPosSec = 0.0;
+    private String lastPushKey = "";
     private final ConcurrentHashMap<String, YtResolvedEntry> ytCache = new ConcurrentHashMap<>();
 
     private static final class YtResolvedEntry {
@@ -61,9 +70,32 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    public static void dispatchRemoteControl(String command) {
+        if (command == null || command.isEmpty()) return;
+        sharedMainHandler.post(() -> {
+            MainActivity activity = activeInstance.get();
+            if (activity == null || activity.bridge == null) return;
+            WebView webView = activity.bridge.getWebView();
+            if (webView == null) return;
+            try {
+                webView.onResume();
+                webView.resumeTimers();
+                String script = "window.__bymontaControl && window.__bymontaControl(" + JSONObject.quote(command) + ");";
+                webView.evaluateJavascript(script, null);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = new WeakReference<>(this);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1001);
+            }
+        }
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
             WebSettings settings = webView.getSettings();
@@ -75,8 +107,14 @@ public class MainActivity extends BridgeActivity {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                     Uri uri = request != null ? request.getUrl() : null;
-                    if (uri != null && "/__bymonta_yt__".equals(uri.getPath())) {
-                        return handleLocalYtProxy(uri, request);
+                    if (uri != null) {
+                        String path = uri.getPath();
+                        if ("/__bymonta_yt__".equals(path)) {
+                            return handleLocalYtProxy(uri, request);
+                        }
+                        if ("/__bymonta_yt_resolve__".equals(path)) {
+                            return handleLocalYtResolve(uri, request);
+                        }
                     }
                     return super.shouldInterceptRequest(view, request);
                 }
@@ -87,7 +125,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        if (serviceRunning && this.bridge != null && this.bridge.getWebView() != null) {
+        if (mediaPlaying && this.bridge != null && this.bridge.getWebView() != null) {
             try {
                 this.bridge.getWebView().onResume();
                 this.bridge.getWebView().resumeTimers();
@@ -99,7 +137,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onStop() {
         super.onStop();
-        if (serviceRunning && this.bridge != null && this.bridge.getWebView() != null) {
+        if (mediaPlaying && this.bridge != null && this.bridge.getWebView() != null) {
             try {
                 this.bridge.getWebView().onResume();
                 this.bridge.getWebView().resumeTimers();
@@ -110,43 +148,79 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
-        mainHandler.removeCallbacks(pendingStopRunnable);
+        MainActivity current = activeInstance.get();
+        if (current == this) {
+            activeInstance = new WeakReference<>(null);
+        }
         stopPlaybackServiceNow();
         super.onDestroy();
     }
 
-    private void updatePlaybackService(boolean playing, String title, String artist) {
-        mainHandler.post(() -> {
-            if (!playing) {
-                mainHandler.removeCallbacks(pendingStopRunnable);
-                mainHandler.postDelayed(pendingStopRunnable, STOP_DEBOUNCE_MS);
+    private void updatePlaybackService(
+        boolean playing,
+        String title,
+        String artist,
+        String artworkUrl,
+        double positionSec,
+        double durationSec
+    ) {
+        sharedMainHandler.post(() -> {
+            String safeTitle = title != null ? title.trim() : "";
+            String safeArtist = artist != null ? artist.trim() : "";
+            String safeArt = artworkUrl != null ? artworkUrl.trim() : "";
+            boolean hasTrack = !safeTitle.isEmpty();
+
+            if (!hasTrack) {
+                mediaPlaying = false;
+                lastPushKey = "";
+                stopPlaybackServiceNow();
                 return;
             }
-            mainHandler.removeCallbacks(pendingStopRunnable);
+
+            String stateKey = playing + "::" + safeTitle + "::" + safeArtist + "::" + safeArt;
+            long now = System.currentTimeMillis();
+            double elapsedSec = lastServicePushMs > 0L ? (now - lastServicePushMs) / 1000.0 : 0.0;
+            double expectedPos = playing ? lastPushedPosSec + elapsedSec : lastPushedPosSec;
+            boolean seekJumped = Double.isFinite(positionSec) && Math.abs(positionSec - expectedPos) > 2.5;
+            if (stateKey.equals(lastPushKey) && !seekJumped && (now - lastServicePushMs) < 3500L) {
+                return;
+            }
+
+            lastPushKey = stateKey;
+            lastServicePushMs = now;
+            lastPushedPosSec = Double.isFinite(positionSec) && positionSec > 0 ? positionSec : 0.0;
+            mediaPlaying = playing;
+
+            long posMs = Double.isFinite(positionSec) && positionSec > 0 ? Math.round(positionSec * 1000.0) : 0L;
+            long durMs = Double.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec * 1000.0) : 0L;
+
             try {
                 Intent intent = new Intent(MainActivity.this, MediaPlaybackService.class);
-                intent.putExtra(MediaPlaybackService.EXTRA_TITLE, title);
-                intent.putExtra(MediaPlaybackService.EXTRA_ARTIST, artist);
-                if (serviceRunning) {
-                    startService(intent);
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent.putExtra(MediaPlaybackService.EXTRA_PLAYING, playing);
+                intent.putExtra(MediaPlaybackService.EXTRA_TITLE, safeTitle);
+                intent.putExtra(MediaPlaybackService.EXTRA_ARTIST, safeArtist);
+                intent.putExtra(MediaPlaybackService.EXTRA_ARTWORK, safeArt);
+                intent.putExtra(MediaPlaybackService.EXTRA_POSITION_MS, posMs);
+                intent.putExtra(MediaPlaybackService.EXTRA_DURATION_MS, durMs);
+
+                if (!serviceStarted && playing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(intent);
                 } else {
                     startService(intent);
                 }
-                serviceRunning = true;
+                serviceStarted = true;
             } catch (Exception ignored) {
             }
         });
     }
 
     private void stopPlaybackServiceNow() {
-        if (!serviceRunning) return;
+        if (!serviceStarted) return;
         try {
             stopService(new Intent(MainActivity.this, MediaPlaybackService.class));
         } catch (Exception ignored) {
         }
-        serviceRunning = false;
+        serviceStarted = false;
     }
 
     private YtResolvedEntry resolveYouTubeEntry(String videoId, boolean bypassCache) {
@@ -235,8 +309,8 @@ public class MainActivity extends BridgeActivity {
             URL url = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2600);
-            conn.setReadTimeout(3000);
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4500);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("User-Agent", ua);
@@ -307,18 +381,59 @@ public class MainActivity extends BridgeActivity {
         try {
             probe = (HttpURLConnection) new URL(streamUrl).openConnection();
             probe.setRequestMethod("GET");
-            probe.setConnectTimeout(2200);
-            probe.setReadTimeout(2400);
+            probe.setConnectTimeout(3500);
+            probe.setReadTimeout(4000);
             probe.setInstanceFollowRedirects(true);
             probe.setRequestProperty("Range", "bytes=0-1");
             probe.setRequestProperty("User-Agent", ua);
             int code = probe.getResponseCode();
-            return code == 200 || code == 206;
+            return code != 403 && code != 404 && code != 410 && (code == 200 || code == 206);
         } catch (Exception ignored) {
-            return false;
+            return true;
         } finally {
             if (probe != null) probe.disconnect();
         }
+    }
+
+    private WebResourceResponse handleLocalYtResolve(Uri uri, WebResourceRequest request) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Access-Control-Allow-Methods", "GET, OPTIONS");
+        headers.put("Cache-Control", "no-store");
+
+        if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+            return new WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                204,
+                "No Content",
+                headers,
+                new ByteArrayInputStream(new byte[0])
+            );
+        }
+
+        String videoId = uri.getQueryParameter("id");
+        String bodyJson = "{\"url\":null,\"kind\":null,\"source\":\"none\"}";
+        try {
+            YtResolvedEntry resolved = resolveYouTubeEntry(videoId, false);
+            if (resolved != null) {
+                JSONObject out = new JSONObject();
+                out.put("url", "https://localhost/__bymonta_yt__?id=" + Uri.encode(videoId));
+                out.put("kind", "mp4");
+                out.put("source", "android_native_yt");
+                bodyJson = out.toString();
+            }
+        } catch (Exception ignored) {
+        }
+
+        return new WebResourceResponse(
+            "application/json",
+            "utf-8",
+            200,
+            "OK",
+            headers,
+            new ByteArrayInputStream(bodyJson.getBytes(StandardCharsets.UTF_8))
+        );
     }
 
     private WebResourceResponse handleLocalYtProxy(Uri uri, WebResourceRequest request) {
@@ -366,8 +481,9 @@ public class MainActivity extends BridgeActivity {
         for (int attempt = 0; attempt < 2; attempt++) {
             YtResolvedEntry resolved = resolveYouTubeEntry(videoId, attempt > 0);
             if (resolved == null) break;
+            HttpURLConnection conn = null;
             try {
-                HttpURLConnection conn = (HttpURLConnection) new URL(resolved.url).openConnection();
+                conn = (HttpURLConnection) new URL(resolved.url).openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(6000);
                 conn.setReadTimeout(15000);
@@ -414,9 +530,20 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 String reason = status == 206 ? "Partial Content" : "OK";
-                InputStream bodyStream = conn.getInputStream();
+                final HttpURLConnection activeConn = conn;
+                InputStream bodyStream = new FilterInputStream(conn.getInputStream()) {
+                    @Override
+                    public void close() throws IOException {
+                        try {
+                            super.close();
+                        } finally {
+                            activeConn.disconnect();
+                        }
+                    }
+                };
                 return new WebResourceResponse(resolved.mimeType, null, status, reason, outHeaders, bodyStream);
             } catch (Exception ignored) {
+                if (conn != null) conn.disconnect();
                 ytCache.remove(videoId);
             }
         }
@@ -444,7 +571,19 @@ public class MainActivity extends BridgeActivity {
     public class ByMontaNativeBridge {
         @JavascriptInterface
         public void notifyPlayback(boolean playing, String title, String artist) {
-            updatePlaybackService(playing, title, artist);
+            updatePlaybackService(playing, title, artist, "", 0.0, 0.0);
+        }
+
+        @JavascriptInterface
+        public void notifyPlaybackState(
+            boolean playing,
+            String title,
+            String artist,
+            String artworkUrl,
+            double positionSec,
+            double durationSec
+        ) {
+            updatePlaybackService(playing, title, artist, artworkUrl, positionSec, durationSec);
         }
 
         @JavascriptInterface

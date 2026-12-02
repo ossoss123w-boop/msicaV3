@@ -267,10 +267,34 @@ function syncBodyPlaybackState(playing: boolean, track: Track | null) {
     try {
       const bridge = (
         window as unknown as {
-          ByMontaNative?: { notifyPlayback?: (playing: boolean, title: string, artist: string) => void };
+          ByMontaNative?: {
+            notifyPlayback?: (playing: boolean, title: string, artist: string) => void;
+            notifyPlaybackState?: (
+              playing: boolean,
+              title: string,
+              artist: string,
+              artworkUrl: string,
+              positionSec: number,
+              durationSec: number,
+            ) => void;
+          };
         }
       ).ByMontaNative;
-      bridge?.notifyPlayback?.(Boolean(playing && track), track?.title ?? "", track?.artist ?? "");
+      const { progress, duration } = usePlayer.getState();
+      const isPlaying = Boolean(playing && track);
+      if (bridge?.notifyPlaybackState) {
+        const artUrl = track ? (sessionArtwork(track)[0]?.src ?? "") : "";
+        bridge.notifyPlaybackState(
+          isPlaying,
+          track?.title ?? "",
+          track?.artist ?? "",
+          artUrl,
+          Number.isFinite(progress) ? progress : 0,
+          Number.isFinite(duration) && duration > 0 ? duration : (track?.duration ?? 0),
+        );
+      } else {
+        bridge?.notifyPlayback?.(isPlaying, track?.title ?? "", track?.artist ?? "");
+      }
     } catch {
       /* ignore native bridge unavailability */
     }
@@ -597,6 +621,7 @@ export function seek(seconds: number) {
   if (activeEngine === "native") seekNativeAudio(nextTime);
   else seekTo(nextTime);
   publishPosition(nextTime, duration);
+  syncBodyPlaybackState(usePlayer.getState().playing, currentTrack());
 }
 
 export function setVolume(volume: number) {
@@ -700,6 +725,38 @@ export function installMediaSession() {
   // Clear 10s jump handlers so iOS/Android lock screens always show Previous / Next track buttons
   bind("seekbackward", null);
   bind("seekforward", null);
+}
+
+if (typeof window !== "undefined") {
+  (window as unknown as { __bymontaControl?: (cmd: string) => void }).__bymontaControl = (cmd: string) => {
+    if (!cmd) return;
+    if (cmd === "play") {
+      if (!usePlayer.getState().playing) void togglePlay();
+      return;
+    }
+    if (cmd === "pause") {
+      if (usePlayer.getState().playing) void togglePlay();
+      return;
+    }
+    if (cmd === "toggle") {
+      void togglePlay();
+      return;
+    }
+    if (cmd === "next") {
+      void next();
+      return;
+    }
+    if (cmd === "prev") {
+      void prev();
+      return;
+    }
+    if (cmd.startsWith("seek:")) {
+      const targetSec = Number(cmd.slice(5));
+      if (Number.isFinite(targetSec)) {
+        seek(targetSec);
+      }
+    }
+  };
 }
 
 if (typeof document !== "undefined") {

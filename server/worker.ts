@@ -129,10 +129,15 @@ async function handleApiRequest(request: Request): Promise<Response> {
       const items: SpotifyTrackInput[] = rawItems
         .slice(0, 25)
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-        .map((item) => ({
-          title: typeof item.title === "string" ? item.title.trim().slice(0, 180) : "",
-          artist: typeof item.artist === "string" ? item.artist.trim().slice(0, 180) : "",
-        }))
+        .map((item) => {
+          const rawDur = typeof item.durationSec === "number" ? item.durationSec : Number(item.durationSec);
+          const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : undefined;
+          return {
+            title: typeof item.title === "string" ? item.title.trim().slice(0, 180) : "",
+            artist: typeof item.artist === "string" ? item.artist.trim().slice(0, 180) : "",
+            ...(durationSec ? { durationSec } : {}),
+          };
+        })
         .filter((item) => item.title.length > 0);
       const tracks = await mapSpotifyTracks(items);
       return jsonResponse({ tracks });
