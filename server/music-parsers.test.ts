@@ -12,6 +12,7 @@ import {
   parseYouTubeMusicSearch,
   pickBestMatch,
   rankSearchResults,
+  stripFeatTag,
   upgradeYtMusicThumb,
 } from "./music-parsers";
 
@@ -245,6 +246,12 @@ test("foldText normalizes Unicode small-caps and catches stylized slowed/remix v
   assert.equal(isUnwantedVariant("Freestyle", "Freestyle- Beny jr speed up"), true);
 });
 
+test("stripFeatTag preserves song titles following Artist ft Artist2 - Song Title", () => {
+  assert.equal(stripFeatTag("MORAD FT BENY JR - QUE DIRÁ? (K y B Capítulo 1)"), "MORAD - QUE DIRÁ? (K y B Capítulo 1)");
+  assert.equal(stripFeatTag("BENY JR FT MORAD - LA VERDAD (K y B Capítulo 1)"), "BENY JR - LA VERDAD (K y B Capítulo 1)");
+  assert.equal(stripFeatTag("Que Dirá? feat. Morad"), "Que Dirá?");
+});
+
 test("rankSearchResults puts exact Spanish song/artist queries at top despite stopwords and aliases", () => {
   const ranked = rankSearchResults("freestyle de benny junior", {
     ytMusic: [
@@ -254,6 +261,7 @@ test("rankSearchResults puts exact Spanish song/artist queries at top despite st
     ytHtml: [
       { id: "v1", title: "B.J.R.P", artist: "Beny Jr", duration: 140, engine: "youtube" },
       { id: "f2", title: "Freestyle (speed up)", artist: "fan", duration: 138, engine: "youtube" },
+      { id: "f3", title: "Freestyle - Beny JR", artist: "Lyrics Lab", duration: 161, engine: "youtube" },
     ],
     sc: [{ id: "sc:1", title: "Freestyle", artist: "Beny Jr.", duration: 102, engine: "stream" }],
   });
@@ -262,14 +270,16 @@ test("rankSearchResults puts exact Spanish song/artist queries at top despite st
   assert.equal(ranked[1]?.id, "sc:1");
 });
 
-test("isStrictTrackMatch prevents playing wrong songs, speed-up versions, or duration mismatches", () => {
+test("isStrictTrackMatch accepts real collabs/chapter tags while rejecting variants and wrong songs", () => {
   const targetFreestyle162 = { title: "Freestyle", artist: "Beny Jr", durationSec: 162 };
   const speedUp = { id: "sc:sp", title: "Freestyle- Beny jr speed up", artist: "uploader", duration: 138, engine: "stream" as const };
   const diffDuration = { id: "sc:short", title: "Freestyle", artist: "Beny Jr.", duration: 102, engine: "stream" as const };
   const wrongSong = { id: "sc:mar", title: "Mariachi", artist: "Beny Jr.", duration: 160, engine: "stream" as const };
+  const revolverFreestyle = { id: "sc:rev", title: "Revolver Freestyle", artist: "Beny Jr.", duration: 160, engine: "stream" as const };
   assert.equal(isStrictTrackMatch(targetFreestyle162, speedUp), false);
   assert.equal(isStrictTrackMatch(targetFreestyle162, diffDuration), false);
   assert.equal(isStrictTrackMatch(targetFreestyle162, wrongSong), false);
+  assert.equal(isStrictTrackMatch(targetFreestyle162, revolverFreestyle), false);
 
   const targetFreestyle103 = { title: "Freestyle", artist: "Beny Jr", durationSec: 103 };
   assert.equal(isStrictTrackMatch(targetFreestyle103, diffDuration), true);
@@ -279,6 +289,36 @@ test("isStrictTrackMatch prevents playing wrong songs, speed-up versions, or dur
   const realFotos = { id: "sc:fotos", title: "Beny Jr  Fotos", artist: "Beny Jr.", duration: 173, engine: "stream" as const };
   assert.equal(isStrictTrackMatch(fanFotos, realFotos), true);
   assert.equal(isStrictTrackMatch(fanFotosNoHyphen, realFotos), true);
+
+  // Collab uploads like "Myke Towers, Bad Bunny - ADIVINO" and "MORAD FT BENY JR - QUE DIRÁ? (K y B Capítulo 1)"
+  assert.equal(
+    isStrictTrackMatch(
+      { title: "ADIVINO", artist: "Myke Towers", durationSec: 279 },
+      { id: "sc:1808695617", title: "Myke Towers, Bad Bunny - ADIVINO", artist: "Krispy Music", duration: 261, engine: "stream" },
+    ),
+    true,
+  );
+  assert.equal(
+    isStrictTrackMatch(
+      { title: "Que Dirá?", artist: "Beny Jr", durationSec: 292 },
+      { id: "sc:1248483103", title: "MORAD FT BENY JR - QUE DIRÁ? (K y B Capítulo 1)", artist: "Fanta Music", duration: 275, engine: "stream" },
+    ),
+    true,
+  );
+  assert.equal(
+    isStrictTrackMatch(
+      { title: "Que Dirá?", artist: "Beny Jr", durationSec: 292 },
+      { id: "aud:1", title: "Que Dirá? - Beny Jr Morad K y B", artist: "Hombremasfeliz", duration: 265, engine: "stream" },
+    ),
+    true,
+  );
+  assert.equal(
+    isStrictTrackMatch(
+      { title: "La Verdad", artist: "Beny Jr", durationSec: 263 },
+      { id: "sc:1248482968", title: "BENY JR FT MORAD - LA VERDAD (K y B Capítulo 1)", artist: "Fanta Music", duration: 248, engine: "stream" },
+    ),
+    true,
+  );
 });
 
 

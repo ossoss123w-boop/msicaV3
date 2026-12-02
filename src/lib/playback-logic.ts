@@ -165,6 +165,11 @@ export function needsNativeStreamResolution(track: Track | null | undefined): bo
 const CLIENT_VARIANT_RE =
   /\b(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|speed up|remix|rmx|live|edit|flip|mashup|mash|blend|bootleg|remake|intro|outro|bpm|acapella|extended|rework|8 bit|8bit|lofi|lo fi|type beat|snippet|teaser|adelanto|previo|pitched|chipmunk|bass boosted|dj mix)\b/i;
 
+const CLIENT_TOKEN_ALIASES: Record<string, string> = {
+  junior: "jr",
+  benny: "beny",
+};
+
 function foldClientText(value: string): string {
   return value
     .normalize("NFKC")
@@ -174,6 +179,13 @@ function foldClientText(value: string): string {
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function tokenizeClientWords(value: string): string[] {
+  return foldClientText(value)
+    .split(" ")
+    .filter(Boolean)
+    .map((w) => CLIENT_TOKEN_ALIASES[w] ?? w);
 }
 
 export function isStrictClientTrackMatch(target: Track, candidate: Track): boolean {
@@ -189,29 +201,81 @@ export function isStrictClientTrackMatch(target: Track, candidate: Track): boole
   }
 
   if (target.duration > 0 && candidate.duration > 0) {
-    const maxDiff = Math.min(18, Math.max(8, Math.round(target.duration * 0.1)));
+    const maxDiff = Math.min(30, Math.max(12, Math.round(target.duration * 0.12)));
     if (Math.abs(target.duration - candidate.duration) > maxDiff) {
       return false;
     }
   }
 
   const stop = new Set(["de", "del", "el", "la", "los", "las", "con", "ft", "feat", "featuring", "by", "vs", "y", "a", "en"]);
-  const titleWords = targetFold.split(" ").filter((w) => w.length >= 2 && !stop.has(w));
-  if (titleWords.length === 0) return false;
+  const targetWords = tokenizeClientWords(target.title);
+  const titleWords = targetWords.filter((w) => w.length >= 2 && !stop.has(w));
+  const wordsToCheck = titleWords.length > 0 ? titleWords : targetWords;
+  if (wordsToCheck.length === 0) return false;
 
-  const candTitleSet = new Set(candTitleFold.split(" ").filter(Boolean));
-  if (!titleWords.every((w) => candTitleSet.has(w))) return false;
+  const candTitleWords = tokenizeClientWords(candidate.title);
+  const candTitleSet = new Set(candTitleWords);
+  if (!wordsToCheck.every((w) => candTitleSet.has(w) || (w.length >= 4 && candTitleWords.some((cw) => cw.startsWith(w) || w.startsWith(cw))))) {
+    return false;
+  }
 
   const targetArtistFold = foldClientText(target.artist);
-  if (targetArtistFold && !/^(youtube|youtube music|soundcloud|desconocido)$/.test(targetArtistFold)) {
-    const artistWords = targetArtistFold.split(" ").filter((w) => w.length >= 2 && !stop.has(w));
-    const combined = `${candTitleFold} ${candArtistFold}`;
-    if (artistWords.length > 0 && !artistWords.some((w) => combined.includes(w))) {
+  if (targetArtistFold && !/^(youtube|youtube music|soundcloud|audius|desconocido)$/.test(targetArtistFold)) {
+    const artistWords = tokenizeClientWords(target.artist).filter((w) => w.length >= 2 && !stop.has(w));
+    const combinedWords = [...candTitleWords, ...tokenizeClientWords(candidate.artist)];
+    const combinedStr = combinedWords.join(" ");
+    if (artistWords.length > 0 && !artistWords.some((w) => combinedStr.includes(w))) {
       return false;
     }
   }
 
   return true;
+}
+
+export function buildSessionArtworkImages(
+  track: Track,
+  origin = "",
+): Array<{ src: string; sizes: string; type?: string }> {
+  const toAbs = (url: string) => {
+    if (/^https?:/i.test(url) || !origin) return url;
+    try {
+      return new URL(url, origin).href;
+    } catch {
+      return url;
+    }
+  };
+
+  const images: Array<{ src: string; sizes: string; type?: string }> = [];
+  const art = track.artworkUrl?.trim() ?? "";
+
+  if (art && !art.startsWith("blob:") && !art.startsWith("data:")) {
+    const abs = toAbs(art);
+    images.push({ src: abs, sizes: "512x512" });
+    images.push({ src: abs, sizes: "256x256" });
+  } else if (
+    track.engine !== "local" &&
+    !track.id.startsWith("local:") &&
+    !track.id.startsWith("audius:") &&
+    !track.id.startsWith("sc:")
+  ) {
+    images.push({
+      src: `https://i.ytimg.com/vi/${encodeURIComponent(track.id)}/hqdefault.jpg`,
+      sizes: "480x360",
+      type: "image/jpeg",
+    });
+    images.push({
+      src: `https://i.ytimg.com/vi/${encodeURIComponent(track.id)}/mqdefault.jpg`,
+      sizes: "320x180",
+      type: "image/jpeg",
+    });
+  }
+
+  images.push(
+    { src: toAbs("/pwa-512x512.png?v=3"), sizes: "512x512", type: "image/png" },
+    { src: toAbs("/pwa-192x192.png?v=3"), sizes: "192x192", type: "image/png" },
+  );
+
+  return images;
 }
 
 

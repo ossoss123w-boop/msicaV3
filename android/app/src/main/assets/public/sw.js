@@ -87,7 +87,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": "f44aa635824b24924888b91fa99542e6"
   }, {
     "url": "index.html",
-    "revision": "46d594a109ff7da873a0036520e0b990"
+    "revision": "852bca6e1958fcdaacd1c02676753098"
   }, {
     "url": "favicon.png",
     "revision": "0a78d0a8fcd6874e681a57079834c859"
@@ -113,10 +113,10 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/index-Db8GqztI.css",
+    "url": "assets/index-vPC0QFlh.js",
     "revision": null
   }, {
-    "url": "assets/index-7bOcA8QL.js",
+    "url": "assets/index-Db8GqztI.css",
     "revision": null
   }, {
     "url": "assets/aistudio/image_fbbad367.png",

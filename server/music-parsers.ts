@@ -524,8 +524,9 @@ function tokenizeFoldedWords(value: string): string[] {
 
 export function stripFeatTag(value: string): string {
   return cleanTitle(value)
-    .replace(/\s*[([][^)\]]*\b(ft\.?|feat\.?|featuring|con|prod\.?)\b[^)\]]*[)\]]/gi, "")
-    .replace(/\s+\b(ft\.?|feat\.?|featuring)\b\s+.*$/gi, "")
+    .replace(/\s*[([][^)\]]*\b(ft\.?|feat\.?|featuring|con|prod\.?)(?=\s|[^a-zA-Z0-9])[^)\]]*[)\]]/gi, "")
+    .replace(/\s+\b(?:ft\.?|feat\.?|featuring)(?=\s)\s+[^-–—]+(?=\s+[-–—]\s+)/gi, "")
+    .replace(/\s+\b(?:ft\.?|feat\.?|featuring)(?=\s)\s+.*$/gi, "")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -540,10 +541,14 @@ export function isUnwantedVariant(targetTitle: string, candidateTitle: string, c
   return false;
 }
 
-const GENERIC_UPLOADER_RE = /^(youtube|youtube music|soundcloud|desconocido|various artists|topic)$/i;
+const GENERIC_UPLOADER_RE = /^(youtube|youtube music|soundcloud|audius|desconocido|various artists|topic)$/i;
+
+function stripNonVariantParens(value: string): string {
+  return value.replace(/\s*[([][^)\]]*[)\]]/g, " ").replace(/\s{2,}/g, " ").trim();
+}
 
 /**
- * Verifies with high confidence that a candidate audio stream (e.g. SoundCloud)
+ * Verifies with high confidence that a candidate audio stream (e.g. SoundCloud / Audius)
  * is genuinely the exact same song & artist as the target track — never a different
  * song, mashup, speed-up, or unrelated cover.
  */
@@ -557,7 +562,7 @@ export function isStrictTrackMatch(
   }
 
   if (target.durationSec && target.durationSec > 0 && candidate.duration > 0) {
-    const maxDiff = Math.min(14, Math.max(8, Math.round(target.durationSec * 0.08)));
+    const maxDiff = Math.min(30, Math.max(12, Math.round(target.durationSec * 0.12)));
     if (Math.abs(target.durationSec - candidate.duration) > maxDiff) {
       return false;
     }
@@ -582,8 +587,22 @@ export function isStrictTrackMatch(
   );
   const titleWordsToCheck = coreTitleWords.length > 0 ? coreTitleWords : targetTitleWords;
 
+  const significantArtistWords = targetArtistWords.filter((w) => w.length >= 2 && !QUERY_STOPWORDS.has(w));
+  const checkWordsInList = (needles: string[], haystack: string[]): boolean => {
+    const haySet = new Set(haystack);
+    return needles.every(
+      (w) => haySet.has(w) || (w.length >= 4 && haystack.some((cw) => cw.startsWith(w) || w.startsWith(cw))),
+    );
+  };
+  const hasAnyArtistToken = (haystack: string[]): boolean => {
+    if (significantArtistWords.length === 0) return false;
+    const haySet = new Set(haystack);
+    return significantArtistWords.some(
+      (w) => haySet.has(w) || (w.length >= 4 && haystack.some((cw) => cw.includes(w) || w.includes(cw))),
+    );
+  };
+
   // Every meaningful word of the song title MUST exist in the candidate title
-  // (or candidate title/artist combined when candidate uses "Artist - Song").
   let titleWordHits = 0;
   for (const w of titleWordsToCheck) {
     const inTitle = candTitleSet.has(w) || (w.length >= 4 && candTitleWords.some((cw) => cw.startsWith(w) || w.startsWith(cw)));
@@ -595,10 +614,24 @@ export function isStrictTrackMatch(
   }
   if (titleWordHits === 0) return false;
 
-  // Reject candidates whose title introduces extra unrelated song words (e.g. "Revolver Freestyle" when target is "Freestyle",
+  // Detect "Artist1, Artist2 - Song (Album/Chapter)" OR "Song - Artist1, Artist2"
+  // so collaborator names in the artist segment do not trigger a false foreign-word rejection.
+  let songWordsForForeignCheck = candTitleWords;
+  const dashParts = strippedCand.split(/\s+[-–—]\s+/);
+  if (dashParts.length >= 2) {
+    const leftWords = tokenizeFoldedWords(stripNonVariantParens(dashParts[0] ?? ""));
+    const rightWords = tokenizeFoldedWords(stripNonVariantParens(dashParts.slice(1).join(" - ")));
+    if (checkWordsInList(titleWordsToCheck, rightWords) && (hasAnyArtistToken(leftWords) || leftWords.length >= 1)) {
+      songWordsForForeignCheck = rightWords;
+    } else if (checkWordsInList(titleWordsToCheck, leftWords) && (hasAnyArtistToken(rightWords) || rightWords.length >= 1)) {
+      songWordsForForeignCheck = leftWords;
+    }
+  }
+
+  // Reject candidates whose song title introduces extra unrelated song words (e.g. "Revolver Freestyle" when target is "Freestyle",
   // or "Mariachi Freestyle" / "Freestyle X" / different song mashups).
   const targetTitleAndArtist = new Set([...targetTitleWords, ...targetArtistWords, ...TITLE_NOISE_ALLOWED]);
-  const foreignCandWords = candTitleWords.filter((w) => w.length >= 2 && !targetTitleAndArtist.has(w));
+  const foreignCandWords = songWordsForForeignCheck.filter((w) => w.length >= 2 && !targetTitleAndArtist.has(w));
   if (foreignCandWords.length > 0) {
     // Allow at most 1 short extra word ONLY if candidate title clearly contains the full target title and target had >= 2 words
     if (titleWordsToCheck.length < 2 || foreignCandWords.length > 1) {
@@ -608,34 +641,31 @@ export function isStrictTrackMatch(
 
   // Artist check: when target.artist is a real artist name, require artist alignment
   const needArtist = options?.requireArtist !== false && target.artist.trim().length > 0 && !GENERIC_UPLOADER_RE.test(target.artist.trim());
-  if (needArtist) {
-    const significantArtistWords = targetArtistWords.filter((w) => w.length >= 2 && !QUERY_STOPWORDS.has(w));
-    if (significantArtistWords.length > 0) {
-      const artistMatches = significantArtistWords.some(
-        (w) =>
-          candCombinedSet.has(w) ||
-          (w.length >= 4 && [...candCombinedSet].some((cw) => cw.includes(w) || w.includes(cw))),
-      );
-      if (!artistMatches) {
-        // Fallback for fan-uploaded YouTube videos titled "Song - RealArtist" or "Song RealArtist" where target.artist is a fan channel name:
-        // require all meaningful tokens in candidate, close duration (<=10s), and either explicit " - " split or >= 3 tokens.
-        const hasTitleSplit = /\s+[-–—]\s+/.test(target.title);
-        const allTargetTitleInCand = targetTitleWords
-          .filter((w) => !QUERY_STOPWORDS.has(w))
-          .every((w) => candCombinedSet.has(w));
-        const tightDurationMatch =
-          Boolean(target.durationSec) &&
-          candidate.duration > 0 &&
-          Math.abs((target.durationSec ?? 0) - candidate.duration) <= 10;
-        if (
-          !(
-            allTargetTitleInCand &&
-            tightDurationMatch &&
-            ((hasTitleSplit && targetTitleWords.length >= 2) || targetTitleWords.length >= 3)
-          )
-        ) {
-          return false;
-        }
+  if (needArtist && significantArtistWords.length > 0) {
+    const artistMatches = significantArtistWords.some(
+      (w) =>
+        candCombinedSet.has(w) ||
+        (w.length >= 4 && [...candCombinedSet].some((cw) => cw.includes(w) || w.includes(cw))),
+    );
+    if (!artistMatches) {
+      // Fallback for fan-uploaded YouTube videos titled "Song - RealArtist" or "Song RealArtist" where target.artist is a fan channel name:
+      // require all meaningful tokens in candidate, close duration (<=12s), and either explicit " - " split or >= 3 tokens.
+      const hasTitleSplit = /\s+[-–—]\s+/.test(target.title);
+      const allTargetTitleInCand = targetTitleWords
+        .filter((w) => !QUERY_STOPWORDS.has(w))
+        .every((w) => candCombinedSet.has(w));
+      const tightDurationMatch =
+        Boolean(target.durationSec) &&
+        candidate.duration > 0 &&
+        Math.abs((target.durationSec ?? 0) - candidate.duration) <= 12;
+      if (
+        !(
+          allTargetTitleInCand &&
+          tightDurationMatch &&
+          ((hasTitleSplit && targetTitleWords.length >= 2) || targetTitleWords.length >= 3)
+        )
+      ) {
+        return false;
       }
     }
   }
@@ -695,7 +725,7 @@ export function pickBestMatch(target: SpotifyTrackInput, candidates: Track[]): T
   return best ?? candidates[0] ?? null;
 }
 
-export type SearchPoolSource = "ytMusic" | "ytHtml" | "sc";
+export type SearchPoolSource = "ytMusic" | "ytHtml" | "sc" | "audius";
 
 function tokenizeSearchQuery(query: string): string[] {
   const all = tokenizeFoldedWords(query);
@@ -789,12 +819,25 @@ export function scoreSearchCandidate(
     score += 32 + Math.max(0, 18 - posInSource);
   } else if (source === "ytHtml") {
     score += 18 + Math.max(0, 14 - posInSource * 1.5);
+  } else if (source === "audius") {
+    score += 20 + Math.max(0, 12 - posInSource);
   } else {
-    score += 16 + Math.max(0, 10 - posInSource);
+    score += 19 + Math.max(0, 12 - posInSource);
   }
 
-  if (isUnwantedVariant(query, track.title, track.artist)) {
+  const unwantedVariant = isUnwantedVariant(query, track.title, track.artist);
+  if (unwantedVariant) {
     score -= 115;
+  } else if (
+    (source === "sc" || source === "audius") &&
+    exactWordHits === tokens.length &&
+    titleWordHits > 0
+  ) {
+    score += 14;
+  }
+
+  if (source === "ytHtml" && /\b(lyrics|letra|posting|sub\s*espanol|traducida)\b/i.test(`${track.title} ${track.artist}`)) {
+    score -= 28;
   }
 
   if (EMOJI_OR_SPAM_RE.test(track.title)) {
@@ -814,6 +857,7 @@ export function rankSearchResults(
     ytMusic: Track[];
     ytHtml: Track[];
     sc: Track[];
+    audius?: Track[];
   },
   limit = 24,
 ): Track[] {
@@ -839,6 +883,7 @@ export function rankSearchResults(
   pushPool(pools.ytMusic, "ytMusic");
   pushPool(pools.ytHtml, "ytHtml");
   pushPool(pools.sc, "sc");
+  pushPool(pools.audius ?? [], "audius");
 
   scored.sort((a, b) => b.score - a.score || a.order - b.order);
   return scored.slice(0, limit).map((item) => item.track);

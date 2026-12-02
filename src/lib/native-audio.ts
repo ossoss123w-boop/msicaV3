@@ -236,13 +236,14 @@ export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKi
 
   if (hlsNeeded && !useNativeHls && Hls.isSupported()) {
     el.removeAttribute("src");
-    el.load();
     const hls = new Hls({
       enableWorker: true,
       lowLatencyMode: false,
       startLevel: -1,
     });
     hlsInstance = hls;
+    let recoveredNetwork = false;
+    let recoveredMedia = false;
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -258,6 +259,28 @@ export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKi
         }
         settled = true;
         cleanup();
+        // Attach runtime fatal recovery after playback starts
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (!data?.fatal || hlsInstance !== hls) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !recoveredNetwork) {
+            recoveredNetwork = true;
+            try {
+              hls.startLoad();
+              return;
+            } catch {
+              /* fall through */
+            }
+          }
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
+            recoveredMedia = true;
+            try {
+              hls.recoverMediaError();
+              return;
+            } catch {
+              /* fall through */
+            }
+          }
+        });
         el.play()
           .then(() => {
             audioUnlocked = true;
@@ -279,8 +302,12 @@ export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKi
     return;
   }
 
+  // Assign src without unnecessary el.load() when already unlocked so iOS/Android
+  // keep the active background OS audio session across track transitions.
   el.src = url;
-  el.load();
+  if (!audioUnlocked) {
+    el.load();
+  }
   try {
     await el.play();
   } catch (err) {
@@ -350,6 +377,11 @@ export function setNativeAudioVolume(volume: number) {
   const normalized = Math.min(1, Math.max(0, volume / 100));
   audioEl.volume = normalized;
   audioEl.muted = normalized <= 0;
+}
+
+export function isNativeAudioPaused(): boolean {
+  if (!audioEl || isPriming) return true;
+  return audioEl.paused;
 }
 
 export function readNativeAudioTimes() {

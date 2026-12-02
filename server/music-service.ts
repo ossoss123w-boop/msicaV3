@@ -12,7 +12,7 @@ import {
   takeUniqueTracks,
   type SpotifyTrackInput,
 } from "./music-parsers.ts";
-import { searchSoundCloudTracks } from "./stream-service.ts";
+import { searchAudiusTracks, searchSoundCloudTracks } from "./stream-service.ts";
 
 const YT_MUSIC_API = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const SPOTIFY_PATHFINDER = "https://api-partner.spotify.com/pathfinder/v1/query";
@@ -203,10 +203,11 @@ export async function runSearch(query: string): Promise<SearchResponse> {
   const cached = searchCache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.body;
 
-  const [ytMusicTracks, ytHtmlTracks, scTracks] = await Promise.all([
+  const [ytMusicTracks, ytHtmlTracks, scTracks, audiusTracks] = await Promise.all([
     searchYouTubeMusic(query, true),
     searchYouTubeHtml(query),
     searchSoundCloudTracks(query, 10),
+    searchAudiusTracks(query, 8),
   ]);
 
   let combined = rankSearchResults(
@@ -215,28 +216,36 @@ export async function runSearch(query: string): Promise<SearchResponse> {
       ytMusic: ytMusicTracks,
       ytHtml: ytHtmlTracks,
       sc: scTracks,
+      audius: audiusTracks,
     },
     24,
   );
-  let source: SearchResponse["source"] = ytMusicTracks.length ? "youtube_music" : ytHtmlTracks.length ? "youtube" : "local";
+  let source: SearchResponse["source"] = ytMusicTracks.length
+    ? "youtube_music"
+    : ytHtmlTracks.length
+      ? "youtube"
+      : audiusTracks.length
+        ? "audius"
+        : "local";
 
   if (combined.length === 0) {
     const fallback = await searchPipedOrInvidiousFallback(query);
     if (fallback.length > 0) {
-      combined = rankSearchResults(query, { ytMusic: [], ytHtml: fallback, sc: [] }, 24);
+      combined = rankSearchResults(query, { ytMusic: [], ytHtml: fallback, sc: [], audius: [] }, 24);
       source = "piped";
     }
   }
 
   if (combined.length > 0) {
+    const hasSecondary = Boolean(ytHtmlTracks.length || scTracks.length || audiusTracks.length);
     const body: SearchResponse = {
       results: combined,
       source:
-        ytMusicTracks.length && (ytHtmlTracks.length || scTracks.length)
+        ytMusicTracks.length && hasSecondary
           ? "mixed"
           : ytMusicTracks.length
             ? "youtube_music"
-            : scTracks.length && !ytMusicTracks.length && !ytHtmlTracks.length
+            : scTracks.length && !ytMusicTracks.length && !ytHtmlTracks.length && !audiusTracks.length
               ? "soundcloud"
               : source,
     };
@@ -278,6 +287,13 @@ async function resolveSpotifyTrack(target: SpotifyTrackInput): Promise<Track | n
   let candidates = await searchYouTubeMusic(query, true);
   if (candidates.length === 0) {
     candidates = await searchYouTubeHtml(query);
+  }
+  if (candidates.length === 0) {
+    const [scHits, audHits] = await Promise.all([
+      searchSoundCloudTracks(query, 6),
+      searchAudiusTracks(query, 6),
+    ]);
+    candidates = [...scHits, ...audHits];
   }
   if (candidates.length === 0) {
     candidates = await searchPipedOrInvidiousFallback(query);

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildMediaPositionState,
+  buildSessionArtworkImages,
   buildSilentWavBytes,
   clampSeekPosition,
   computeNextIndex,
@@ -187,6 +188,35 @@ test("isStrictClientTrackMatch rejects unrelated tracks and speed-up remixes", (
     isStrictClientTrackMatch(target, { id: "other3", title: "Freestyle", artist: "Beny Jr", duration: 160, engine: "youtube" }),
     true,
   );
+  assert.equal(
+    isStrictClientTrackMatch(
+      { id: "yt1", title: "Que Dirá?", artist: "Benny Junior", duration: 292, engine: "youtube" },
+      { id: "audius:1", title: "Que Dirá? - Beny Jr Morad K y B", artist: "Hombremasfeliz", duration: 265, engine: "stream" },
+    ),
+    true,
+  );
+});
+
+test("buildSessionArtworkImages skips blob URLs and includes HTTPS cover plus app icon fallback", () => {
+  const ytImages = buildSessionArtworkImages(
+    { id: "4NRXx6U8ABQ", title: "Blinding Lights", artist: "The Weeknd", duration: 200, engine: "youtube" },
+    "https://msicav3.ossoss123w.workers.dev",
+  );
+  assert.equal(ytImages[0]?.src, "https://i.ytimg.com/vi/4NRXx6U8ABQ/hqdefault.jpg");
+  assert.equal(ytImages.some((img) => img.src === "https://msicav3.ossoss123w.workers.dev/pwa-512x512.png?v=3"), true);
+
+  const offlineWithBlob = buildSessionArtworkImages(
+    {
+      id: "4NRXx6U8ABQ",
+      title: "Blinding Lights",
+      artist: "The Weeknd",
+      duration: 200,
+      artworkUrl: "blob:https://localhost/abc-123",
+    },
+    "https://localhost",
+  );
+  assert.equal(offlineWithBlob.some((img) => img.src.startsWith("blob:")), false);
+  assert.equal(offlineWithBlob[0]?.src, "https://i.ytimg.com/vi/4NRXx6U8ABQ/hqdefault.jpg");
 });
 
 

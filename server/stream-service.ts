@@ -22,7 +22,7 @@ export type NativeStreamKind = "mp4" | "mp3" | "hls" | "stream";
 export type ResolvedNativeStream = {
   url: string | null;
   kind: NativeStreamKind | null;
-  source: "youtube_vr" | "soundcloud" | "none";
+  source: "youtube_vr" | "soundcloud" | "audius" | "none";
 };
 
 type ScTranscoding = {
@@ -41,6 +41,17 @@ type ScTrackRaw = {
   user?: { name?: unknown; username?: unknown; avatar_url?: unknown };
   media?: { transcodings?: unknown };
 };
+
+type AudiusTrackRaw = {
+  id?: unknown;
+  title?: unknown;
+  duration?: unknown;
+  is_streamable?: unknown;
+  user?: { name?: unknown; handle?: unknown };
+  artwork?: { "480x480"?: unknown; "150x150"?: unknown };
+};
+
+const AUDIUS_ID_RE = /^[A-Za-z0-9]{4,32}$/;
 
 let scClientIdCache: { value: string; at: number } | null = null;
 const ytDirectCache = new Map<string, { at: number; url: string; mimeType: string; contentLength?: string }>();
@@ -193,6 +204,49 @@ export async function searchSoundCloudTracks(query: string, limit = 8): Promise<
   }
 }
 
+export function buildAudiusStreamUrl(audiusId: string): string {
+  return `https://api.audius.co/v1/tracks/${encodeURIComponent(audiusId)}/stream?app_name=BYMONTA`;
+}
+
+export async function searchAudiusTracks(query: string, limit = 8): Promise<Track[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=BYMONTA`,
+      { headers: { accept: "application/json", "user-agent": BROWSER_UA } },
+      3500,
+    );
+    if (!res.ok) return [];
+    const body = (await res.json()) as { data?: unknown };
+    const rows = Array.isArray(body.data) ? (body.data as AudiusTrackRaw[]) : [];
+    const mapped: Track[] = [];
+    for (const row of rows) {
+      if (!row || row.is_streamable === false) continue;
+      const rawId = typeof row.id === "string" ? row.id.trim() : "";
+      const title = typeof row.title === "string" ? row.title.trim() : "";
+      const duration = typeof row.duration === "number" ? Math.round(row.duration) : 0;
+      if (!AUDIUS_ID_RE.test(rawId) || !title || duration < 30 || duration > 900) continue;
+      const artist =
+        (typeof row.user?.name === "string" && row.user.name.trim()) ||
+        (typeof row.user?.handle === "string" && row.user.handle.trim()) ||
+        "Audius";
+      const art480 = typeof row.artwork?.["480x480"] === "string" ? row.artwork["480x480"] : undefined;
+      const art150 = typeof row.artwork?.["150x150"] === "string" ? row.artwork["150x150"] : undefined;
+      mapped.push({
+        id: `audius:${rawId}`,
+        title,
+        artist,
+        duration,
+        engine: "stream",
+        streamUrl: buildAudiusStreamUrl(rawId),
+        ...(art480 || art150 ? { artworkUrl: art480 || art150 } : {}),
+      });
+    }
+    return takeUniqueTracks(mapped, limit);
+  } catch {
+    return [];
+  }
+}
+
 async function resolveScTranscodingUrl(transcodingUrl: string): Promise<string | null> {
   let clientId = await getSoundCloudClientId(false);
   if (!clientId) return null;
@@ -336,11 +390,14 @@ export async function resolveYouTubeDirectAudio(
   }
 }
 
-async function findSoundCloudMatchStream(
-  title: string,
-  artist: string,
-  durationSec?: number,
-): Promise<{ url: string; kind: "mp3" | "hls" } | null> {
+function buildSearchTextVariants(title: string, artist: string): {
+  cleaned: string;
+  stripped: string;
+  baseTitle: string;
+  cleanArtist: string;
+  primaryArtist: string;
+  isKnownArtist: boolean;
+} {
   const cleaned = cleanTitle(title)
     .replace(/[^\p{L}\p{N}\s'&-]/gu, " ")
     .replace(/\s+/g, " ")
@@ -353,19 +410,45 @@ async function findSoundCloudMatchStream(
     .replace(/[^\p{L}\p{N}\s'&-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
-  if (!cleaned && !stripped) return null;
+  const primaryArtist = artist
+    .split(/[,/&]|\b(?:ft\.?|feat\.?|featuring|with|con|x)\b/i)[0]
+    ?.replace(/[^\p{L}\p{N}\s'-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim() ?? "";
+  const isKnownArtist =
+    Boolean(cleanArtist) && !/^(youtube|youtube music|audius|soundcloud|desconocido)$/i.test(cleanArtist);
 
-  const isKnownArtist = Boolean(cleanArtist) && !/^(youtube|youtube music|audius|soundcloud|desconocido)$/i.test(cleanArtist);
+  return {
+    cleaned,
+    stripped,
+    baseTitle: stripped || cleaned,
+    cleanArtist,
+    primaryArtist: primaryArtist && primaryArtist !== cleanArtist ? primaryArtist : "",
+    isKnownArtist,
+  };
+}
+
+async function findSoundCloudMatchStream(
+  title: string,
+  artist: string,
+  durationSec?: number,
+): Promise<{ url: string; kind: "mp3" | "hls" } | null> {
+  const { cleaned, baseTitle, cleanArtist, primaryArtist, isKnownArtist } = buildSearchTextVariants(title, artist);
+  if (!cleaned && !baseTitle) return null;
+
   const queries: string[] = [];
-  const baseTitle = stripped || cleaned;
+  const pushQuery = (q: string) => {
+    const trimmed = q.replace(/\s+/g, " ").trim().slice(0, 120);
+    if (trimmed && !queries.includes(trimmed)) queries.push(trimmed);
+  };
 
   if (isKnownArtist) {
-    queries.push(`${baseTitle} ${cleanArtist}`.trim().slice(0, 120));
-    if (cleaned !== baseTitle) {
-      queries.push(`${cleaned} ${cleanArtist}`.trim().slice(0, 120));
-    }
+    pushQuery(`${baseTitle} ${cleanArtist}`);
+    if (primaryArtist) pushQuery(`${baseTitle} ${primaryArtist}`);
+    if (cleaned !== baseTitle) pushQuery(`${cleaned} ${cleanArtist}`);
+    pushQuery(baseTitle);
   } else {
-    queries.push(baseTitle.slice(0, 120));
+    pushQuery(baseTitle);
   }
 
   const seenScIds = new Set<string>();
@@ -416,6 +499,54 @@ async function findSoundCloudMatchStream(
   return null;
 }
 
+async function findAudiusMatchStream(
+  title: string,
+  artist: string,
+  durationSec?: number,
+): Promise<{ url: string; kind: "mp3" } | null> {
+  const { baseTitle, cleanArtist, primaryArtist, isKnownArtist } = buildSearchTextVariants(title, artist);
+  if (!baseTitle) return null;
+
+  const queries: string[] = [];
+  const pushQuery = (q: string) => {
+    const trimmed = q.replace(/\s+/g, " ").trim().slice(0, 120);
+    if (trimmed && !queries.includes(trimmed)) queries.push(trimmed);
+  };
+  if (isKnownArtist) {
+    pushQuery(`${baseTitle} ${cleanArtist}`);
+    if (primaryArtist) pushQuery(`${baseTitle} ${primaryArtist}`);
+  }
+  pushQuery(baseTitle);
+
+  const strictTarget = {
+    title,
+    artist: isKnownArtist ? cleanArtist : "",
+    durationSec,
+  };
+  const seenIds = new Set<string>();
+  const candidates: Array<{ track: Track; score: number }> = [];
+
+  for (const q of queries.slice(0, 2)) {
+    const rows = await searchAudiusTracks(q, 12);
+    for (const track of rows) {
+      if (seenIds.has(track.id) || !track.streamUrl) continue;
+      seenIds.add(track.id);
+      if (!isStrictTrackMatch(strictTarget, track)) continue;
+      let score = scoreTrackCandidate({ title: baseTitle, artist: cleanArtist, durationSec }, track);
+      if (durationSec && track.duration > 0) {
+        score -= Math.abs(durationSec - track.duration) * 2;
+      }
+      candidates.push({ track, score });
+    }
+    if (candidates.length > 0) break;
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const top = candidates[0]?.track;
+  if (!top?.streamUrl) return null;
+  return { url: top.streamUrl, kind: "mp3" };
+}
+
 export async function resolveBestNativeStream(input: {
   id: string;
   title?: string;
@@ -432,6 +563,14 @@ export async function resolveBestNativeStream(input: {
     const sc = await resolveSoundCloudStreamById(scId);
     if (sc) {
       return { url: sc.url, kind: sc.kind, source: "soundcloud" };
+    }
+    return { url: null, kind: null, source: "none" };
+  }
+
+  if (id.startsWith("audius:")) {
+    const audId = id.slice(7);
+    if (AUDIUS_ID_RE.test(audId)) {
+      return { url: buildAudiusStreamUrl(audId), kind: "mp3", source: "audius" };
     }
     return { url: null, kind: null, source: "none" };
   }
@@ -456,12 +595,26 @@ export async function resolveBestNativeStream(input: {
   }
 
   if (title) {
-    const sc = await findSoundCloudMatchStream(title, artist, duration);
+    const [scRes, audRes] = await Promise.allSettled([
+      findSoundCloudMatchStream(title, artist, duration),
+      findAudiusMatchStream(title, artist, duration),
+    ]);
+    const sc = scRes.status === "fulfilled" ? scRes.value : null;
     if (sc) {
       const hit: ResolvedNativeStream = {
         url: sc.url,
         kind: sc.kind,
         source: "soundcloud",
+      };
+      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+      return hit;
+    }
+    const aud = audRes.status === "fulfilled" ? audRes.value : null;
+    if (aud) {
+      const hit: ResolvedNativeStream = {
+        url: aud.url,
+        kind: aud.kind,
+        source: "audius",
       };
       resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
       return hit;

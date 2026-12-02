@@ -1,8 +1,36 @@
 import { buildApiUrl, resolveApiBase } from "./api-url";
 import { searchCatalog, TRACKS } from "./catalog";
+import { isStrictClientTrackMatch } from "./playback-logic";
 import type { SearchResponse, Track } from "./types";
 
 const CORS_PIPED = ["https://api.piped.private.coffee"];
+const YT_ID_RE = /^[A-Za-z0-9_-]{10,12}$/;
+
+type AudiusClientRow = {
+  id?: unknown;
+  title?: unknown;
+  duration?: unknown;
+  is_streamable?: unknown;
+  user?: { name?: unknown; handle?: unknown };
+  artwork?: { "480x480"?: unknown; "150x150"?: unknown };
+};
+
+function getByMontaNativeBridge():
+  | {
+      notifyPlayback?: (playing: boolean, title: string, artist: string) => void;
+      resolveYouTubeAudio?: (videoId: string) => string;
+    }
+  | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (
+    window as unknown as {
+      ByMontaNative?: {
+        notifyPlayback?: (playing: boolean, title: string, artist: string) => void;
+        resolveYouTubeAudio?: (videoId: string) => string;
+      };
+    }
+  ).ByMontaNative;
+}
 
 function getRuntimeApiBase(): string {
   const envBase = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE;
@@ -22,6 +50,53 @@ export function apiUrl(pathOrUrl: string): string {
   return buildApiUrl(pathOrUrl, getRuntimeApiBase());
 }
 
+async function searchAudiusClientTracks(query: string, signal?: AbortSignal): Promise<Track[]> {
+  const controller = new AbortController();
+  const timer = typeof window !== "undefined" ? window.setTimeout(() => controller.abort(), 2800) : 0;
+  const onAbort = () => controller.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const res = await fetch(
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=BYMONTA`,
+      { signal: controller.signal },
+    );
+    if (!res.ok) return [];
+    const body = (await res.json()) as { data?: unknown };
+    const rows = Array.isArray(body.data) ? (body.data as AudiusClientRow[]) : [];
+    const mapped: Track[] = [];
+    for (const row of rows) {
+      if (!row || row.is_streamable === false) continue;
+      const id = typeof row.id === "string" ? row.id.trim() : "";
+      const title = typeof row.title === "string" ? row.title.trim() : "";
+      const duration = typeof row.duration === "number" ? Math.round(row.duration) : 0;
+      if (!id || !title || duration < 30 || duration > 900) continue;
+      const artist =
+        (typeof row.user?.name === "string" && row.user.name.trim()) ||
+        (typeof row.user?.handle === "string" && row.user.handle.trim()) ||
+        "Audius";
+      const art =
+        (typeof row.artwork?.["480x480"] === "string" && row.artwork["480x480"]) ||
+        (typeof row.artwork?.["150x150"] === "string" && row.artwork["150x150"]) ||
+        undefined;
+      mapped.push({
+        id: `audius:${id}`,
+        title,
+        artist,
+        duration,
+        engine: "stream",
+        streamUrl: `https://api.audius.co/v1/tracks/${encodeURIComponent(id)}/stream?app_name=BYMONTA`,
+        ...(art ? { artworkUrl: art } : {}),
+      });
+    }
+    return mapped.slice(0, 12);
+  } catch {
+    return [];
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    if (timer) window.clearTimeout(timer);
+  }
+}
+
 async function clientDirectSearchFallback(q: string, signal?: AbortSignal): Promise<SearchResponse> {
   const results: Track[] = [];
   const seen = new Set<string>();
@@ -32,6 +107,9 @@ async function clientDirectSearchFallback(q: string, signal?: AbortSignal): Prom
       results.push(item);
     }
   };
+
+  const audiusHits = await searchAudiusClientTracks(q, signal);
+  add(audiusHits);
 
   for (const base of CORS_PIPED) {
     try {
@@ -62,7 +140,7 @@ async function clientDirectSearchFallback(q: string, signal?: AbortSignal): Prom
   }
 
   if (results.length > 0) {
-    return { results: results.slice(0, 24), source: "piped" };
+    return { results: results.slice(0, 24), source: audiusHits.length ? "mixed" : "piped" };
   }
 
   const local = searchCatalog(q);
@@ -121,6 +199,41 @@ export type ResolvedStreamInfo = {
   source?: string;
 };
 
+async function resolveAudiusClientFallback(track: Track, signal?: AbortSignal): Promise<ResolvedStreamInfo | null> {
+  if (track.id.startsWith("audius:")) {
+    const rawId = track.id.slice(7);
+    if (!rawId) return null;
+    return {
+      url: `https://api.audius.co/v1/tracks/${encodeURIComponent(rawId)}/stream?app_name=BYMONTA`,
+      kind: "mp3",
+      source: "audius_client",
+    };
+  }
+  const q = `${track.title} ${track.artist}`.replace(/\s+/g, " ").trim().slice(0, 120);
+  if (!q) return null;
+  const hits = await searchAudiusClientTracks(q, signal);
+  const match = hits.find((cand) => cand.streamUrl && isStrictClientTrackMatch(track, cand));
+  if (!match?.streamUrl) return null;
+  return { url: match.streamUrl, kind: "mp3", source: "audius_client" };
+}
+
+function resolveAndroidNativeYouTube(track: Track): ResolvedStreamInfo | null {
+  if (!YT_ID_RE.test(track.id)) return null;
+  const resolver = getByMontaNativeBridge()?.resolveYouTubeAudio;
+  if (!resolver) return null;
+  try {
+    const raw = resolver(track.id);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { url?: string; kind?: ResolvedStreamKind; source?: string };
+    if (parsed?.url && parsed?.kind) {
+      return { url: parsed.url, kind: parsed.kind, source: parsed.source ?? "android_native_yt" };
+    }
+  } catch {
+    /* ignore native resolver failure */
+  }
+  return null;
+}
+
 export async function resolveNativeStreamApi(
   track: Track,
   signal?: AbortSignal,
@@ -134,13 +247,27 @@ export async function resolveNativeStreamApi(
     });
     const res = await fetch(apiUrl(`/api/stream/resolve?${params.toString()}`), { signal });
     const ct = res.headers.get("content-type") ?? "";
-    if (!res.ok || !ct.includes("json")) return null;
-    const body = (await res.json()) as { url?: string | null; kind?: ResolvedStreamKind | null; source?: string };
-    if (!body?.url || !body?.kind) return null;
-    return { url: apiUrl(body.url), kind: body.kind, source: body.source };
+    if (res.ok && ct.includes("json")) {
+      const body = (await res.json()) as { url?: string | null; kind?: ResolvedStreamKind | null; source?: string };
+      if (body?.url && body?.kind) {
+        return { url: apiUrl(body.url), kind: body.kind, source: body.source };
+      }
+    }
   } catch {
-    return null;
+    if (signal?.aborted) return null;
   }
+
+  // Fallback 1 (Android APK): resolve YouTube audio directly from the user's phone IP
+  const androidNative = resolveAndroidNativeYouTube(track);
+  if (androidNative) return androidNative;
+
+  // Fallback 2 (Web + Mobile): CORS-open Audius track match
+  if (!signal?.aborted) {
+    const audius = await resolveAudiusClientFallback(track, signal);
+    if (audius) return audius;
+  }
+
+  return null;
 }
 
 export type SpotifyImportProgress = {
