@@ -21,6 +21,7 @@ import { OfflineToast } from "@/components/aura/offline-button";
 import { PlayerBar } from "@/components/aura/player-bar";
 import { SearchView } from "@/components/aura/search-view";
 import { Sidebar } from "@/components/aura/sidebar";
+import { SplashIntro } from "@/components/aura/splash-intro";
 import { TopBar } from "@/components/aura/topbar";
 import { OfflineIndicator } from "@/components/pwa-controls";
 
@@ -83,6 +84,7 @@ export function Shell() {
 
   return (
     <>
+      <SplashIntro />
       <a className="skip" href="#contenido">
         Saltar al contenido
       </a>
