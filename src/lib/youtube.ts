@@ -1,7 +1,7 @@
 import { usePrefs } from "./prefs";
 
 type YTPlayer = {
-  loadVideoById: (id: string) => void;
+  loadVideoById: (idOrOpts: string | { videoId: string; startSeconds?: number }) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   seekTo: (seconds: number, allowSeekAhead: boolean) => void;
@@ -31,6 +31,7 @@ let apiPromise: Promise<void> | null = null;
 let creating: Promise<void> | null = null;
 let player: YTPlayer | null = null;
 let pendingId: string | null = null;
+let pendingStartSeconds = 0;
 let loadedId: string | null = null;
 
 const hooks: Hooks = { onState: () => undefined, onError: () => undefined };
@@ -113,7 +114,13 @@ export function ensurePlayer() {
                 }
                 const { volume, muted } = usePrefs.getState();
                 applyVolume(muted ? 0 : volume);
-                if (pendingId) player.loadVideoById(pendingId);
+                if (pendingId) {
+                  if (pendingStartSeconds > 0.5) {
+                    player.loadVideoById({ videoId: pendingId, startSeconds: Math.floor(pendingStartSeconds) });
+                  } else {
+                    player.loadVideoById(pendingId);
+                  }
+                }
                 resolve();
               },
               onStateChange: (event: { data: number }) => hooks.onState(event.data),
@@ -130,11 +137,16 @@ export function ensurePlayer() {
   return creating;
 }
 
-export function loadAndPlay(id: string) {
+export function loadAndPlay(id: string, startAtSeconds = 0) {
   loadedId = id;
   pendingId = id;
+  pendingStartSeconds = startAtSeconds > 0.5 ? startAtSeconds : 0;
   try {
-    player?.loadVideoById(id);
+    if (pendingStartSeconds > 0.5) {
+      player?.loadVideoById({ videoId: id, startSeconds: Math.floor(pendingStartSeconds) });
+    } else {
+      player?.loadVideoById(id);
+    }
   } catch {
     /* el onError del iframe informa al usuario */
   }

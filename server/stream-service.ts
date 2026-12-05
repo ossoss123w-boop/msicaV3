@@ -2,6 +2,7 @@ import type { Track } from "../src/lib/types.ts";
 import {
   cleanTitle,
   foldText,
+  hasExactTimingMatch,
   isStrictTrackMatch,
   parseYouTubeMusicSearch,
   pickBestMatch,
@@ -505,7 +506,7 @@ async function findSoundCloudMatchStream(
   title: string,
   artist: string,
   durationSec?: number,
-): Promise<{ url: string; kind: "mp3" | "hls" } | null> {
+): Promise<{ url: string; kind: "mp3" | "hls"; duration: number } | null> {
   const { cleaned, baseTitle, cleanArtist, primaryArtist, isKnownArtist } = buildSearchTextVariants(title, artist);
   if (!cleaned && !baseTitle) return null;
 
@@ -530,7 +531,9 @@ async function findSoundCloudMatchStream(
   };
   const artistFold = foldText(cleanArtist);
 
-  const pickFromBatches = async (queries: string[]): Promise<{ url: string; kind: "mp3" | "hls" } | null> => {
+  const pickFromBatches = async (
+    queries: string[],
+  ): Promise<{ url: string; kind: "mp3" | "hls"; duration: number } | null> => {
     const settled = await Promise.allSettled(queries.map((q) => fetchScSearchRaw(q, 22, 2300)));
     const candidates: Array<{ raw: ScTrackRaw; track: Track; score: number }> = [];
 
@@ -543,6 +546,10 @@ async function findSoundCloudMatchStream(
         seenScIds.add(track.id);
 
         if (!isStrictTrackMatch(strictTarget, track)) continue;
+        // Reject copyright-evading sped-up/slowed fan uploads when studio duration is known
+        if (durationSec && durationSec > 0 && track.duration > 0 && !hasExactTimingMatch(durationSec, track.duration)) {
+          continue;
+        }
 
         let score = scoreTrackCandidate(
           { title: baseTitle, artist: cleanArtist, durationSec },
@@ -556,7 +563,7 @@ async function findSoundCloudMatchStream(
           score += 18;
         }
         if (durationSec && track.duration > 0) {
-          score -= Math.abs(durationSec - track.duration) * 2;
+          score -= Math.abs(durationSec - track.duration) * 3;
         }
         candidates.push({ raw: row, track, score });
       }
@@ -568,7 +575,7 @@ async function findSoundCloudMatchStream(
       if (!picked?.transcoding.url) continue;
       const url = await resolveScTranscodingUrl(picked.transcoding.url);
       if (url) {
-        return { url, kind: picked.kind };
+        return { url, kind: picked.kind, duration: match.track.duration };
       }
     }
     return null;
@@ -587,7 +594,7 @@ async function findAudiusMatchStream(
   title: string,
   artist: string,
   durationSec?: number,
-): Promise<{ url: string; kind: "mp3" } | null> {
+): Promise<{ url: string; kind: "mp3"; duration: number } | null> {
   const { baseTitle, cleanArtist, primaryArtist, isKnownArtist } = buildSearchTextVariants(title, artist);
   if (!baseTitle) return null;
 
@@ -616,9 +623,12 @@ async function findAudiusMatchStream(
       if (seenIds.has(track.id) || !track.streamUrl) continue;
       seenIds.add(track.id);
       if (!isStrictTrackMatch(strictTarget, track)) continue;
+      if (durationSec && durationSec > 0 && track.duration > 0 && !hasExactTimingMatch(durationSec, track.duration)) {
+        continue;
+      }
       let score = scoreTrackCandidate({ title: baseTitle, artist: cleanArtist, durationSec }, track);
       if (durationSec && track.duration > 0) {
-        score -= Math.abs(durationSec - track.duration) * 2;
+        score -= Math.abs(durationSec - track.duration) * 3;
       }
       candidates.push({ track, score });
     }
@@ -628,7 +638,7 @@ async function findAudiusMatchStream(
   candidates.sort((a, b) => b.score - a.score);
   const top = candidates[0]?.track;
   if (!top?.streamUrl) return null;
-  return { url: top.streamUrl, kind: "mp3" };
+  return { url: top.streamUrl, kind: "mp3", duration: top.duration };
 }
 
 export async function resolveBestNativeStream(input: {

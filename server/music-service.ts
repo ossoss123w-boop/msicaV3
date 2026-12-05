@@ -11,6 +11,7 @@ import type {
   TransferRowResult,
 } from "../src/lib/types.ts";
 import {
+  cleanTitle,
   detectTransferInput,
   isStrictTrackMatch,
   isUnwantedVariant,
@@ -733,42 +734,138 @@ export async function matchTransferBatchDetailed(
 
 const lyricsCache = new Map<string, { at: number; payload: LyricsPayload }>();
 
+type LrcLibRow = {
+  id?: number;
+  trackName?: string | null;
+  artistName?: string | null;
+  albumName?: string | null;
+  duration?: number | null;
+  syncedLyrics?: string | null;
+  plainLyrics?: string | null;
+};
+
+function splitDisplayArtist(raw: string): string {
+  return (
+    raw
+      .split(/[,/&]|\b(?:ft\.?|feat\.?|featuring|with|con|x)\b/i)[0]
+      ?.trim() || raw.trim()
+  );
+}
+
+function isReasonableLyricCandidate(row: LrcLibRow, targetTitle: string, durationSec?: number): boolean {
+  const candTitle = `${row.trackName ?? ""} ${row.albumName ?? ""}`.trim();
+  if (candTitle && isUnwantedVariant(targetTitle, candTitle, row.artistName ?? "")) {
+    return false;
+  }
+  if (durationSec && durationSec > 0 && typeof row.duration === "number" && row.duration > 0) {
+    const maxDiff = Math.max(12, Math.round(durationSec * 0.06));
+    if (Math.abs(row.duration - durationSec) > maxDiff) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function fetchSyncedLyrics(
   title: string,
   artist: string,
   durationSec?: number,
 ): Promise<LyricsPayload> {
-  const cleanTitleStr = stripFeatTag(title) || title.trim();
-  const cleanArtistStr =
-    artist
-      .split(/[,/&]|\b(?:ft\.?|feat\.?|featuring|with|con|x)\b/i)[0]
-      ?.trim() || artist.trim();
-  const cacheKey = `${cleanTitleStr.toLowerCase()}::${cleanArtistStr.toLowerCase()}`;
+  const split = splitCredit(title, artist);
+  let cleanTitleStr = stripFeatTag(cleanTitle(split.title)) || title.trim();
+  let cleanArtistStr = splitDisplayArtist(split.artist || artist);
+
+  // Fan uploads often put "Artist - Song" inside title while artist is the uploader channel
+  const dashParts = stripFeatTag(cleanTitle(title)).split(/\s+[-–—]\s+/);
+  const altLookup =
+    dashParts.length >= 2
+      ? {
+          title: stripFeatTag(dashParts.slice(1).join(" - ")).trim(),
+          artist: splitDisplayArtist(dashParts[0] ?? ""),
+        }
+      : null;
+
+  const roundedDur = durationSec && durationSec > 0 ? Math.round(durationSec) : 0;
+  const cacheKey = `${cleanTitleStr.toLowerCase()}::${cleanArtistStr.toLowerCase()}::${roundedDur}`;
   const cached = lyricsCache.get(cacheKey);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.payload;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5500);
   try {
-    const params = new URLSearchParams({
-      track_name: cleanTitleStr,
-      artist_name: cleanArtistStr,
-    });
-    if (durationSec && durationSec > 0) params.set("duration", String(Math.round(durationSec)));
-    let row: { syncedLyrics?: string | null; plainLyrics?: string | null } | null = null;
-    try {
-      row = (await readJson(`https://lrclib.net/api/get?${params.toString()}`, controller.signal)) as {
-        syncedLyrics?: string | null;
-        plainLyrics?: string | null;
-      };
-    } catch {
-      const q = `${cleanTitleStr} ${cleanArtistStr}`.trim();
-      const list = (await readJson(
-        `https://lrclib.net/api/search?q=${encodeURIComponent(q)}`,
-        controller.signal,
-      )) as Array<{ syncedLyrics?: string | null; plainLyrics?: string | null }>;
-      if (Array.isArray(list) && list.length > 0) {
-        row = list.find((r) => Boolean(r.syncedLyrics)) ?? list[0] ?? null;
+    let row: LrcLibRow | null = null;
+    const tryGet = async (tName: string, aName: string): Promise<LrcLibRow | null> => {
+      if (!tName || !aName) return null;
+      const params = new URLSearchParams({ track_name: tName, artist_name: aName });
+      if (roundedDur > 0) params.set("duration", String(roundedDur));
+      try {
+        const res = (await readJson(`https://lrclib.net/api/get?${params.toString()}`, controller.signal)) as LrcLibRow;
+        if (res && isReasonableLyricCandidate(res, tName, durationSec)) {
+          return res;
+        }
+      } catch {
+        /* fallback to search */
+      }
+      return null;
+    };
+
+    row = await tryGet(cleanTitleStr, cleanArtistStr);
+    if (!row && altLookup?.title && altLookup.artist) {
+      const altRow = await tryGet(altLookup.title, altLookup.artist);
+      if (altRow) {
+        row = altRow;
+        cleanTitleStr = altLookup.title;
+        cleanArtistStr = altLookup.artist;
+      }
+    }
+
+    if (!row) {
+      const queries = Array.from(
+        new Set(
+          [
+            `${cleanTitleStr} ${cleanArtistStr}`.trim(),
+            altLookup?.title && altLookup.artist ? `${altLookup.title} ${altLookup.artist}`.trim() : "",
+          ].filter(Boolean),
+        ),
+      );
+      let candidates: LrcLibRow[] = [];
+      for (const q of queries) {
+        const list = (await readJson(
+          `https://lrclib.net/api/search?q=${encodeURIComponent(q)}`,
+          controller.signal,
+        ).catch(() => [])) as LrcLibRow[];
+        if (Array.isArray(list) && list.length > 0) {
+          candidates = list;
+          break;
+        }
+      }
+
+      if (candidates.length > 0) {
+        const nonVariant = candidates.filter(
+          (r) => !isUnwantedVariant(cleanTitleStr, `${r.trackName ?? ""} ${r.albumName ?? ""}`, r.artistName ?? ""),
+        );
+        const pool = nonVariant.length > 0 ? nonVariant : candidates;
+        const syncedPool = pool.filter((r) => Boolean(r.syncedLyrics));
+
+        if (syncedPool.length > 0) {
+          if (roundedDur > 0) {
+            const withTiming = syncedPool
+              .filter((r) => {
+                if (typeof r.duration !== "number" || r.duration <= 0) return true;
+                return Math.abs(r.duration - roundedDur) <= Math.max(12, Math.round(roundedDur * 0.06));
+              })
+              .sort((a, b) => {
+                const da = typeof a.duration === "number" && a.duration > 0 ? Math.abs(a.duration - roundedDur) : 99;
+                const db = typeof b.duration === "number" && b.duration > 0 ? Math.abs(b.duration - roundedDur) : 99;
+                return da - db;
+              });
+            row = withTiming[0] ?? pool.find((r) => Boolean(r.plainLyrics)) ?? null;
+          } else {
+            row = syncedPool[0] ?? null;
+          }
+        } else {
+          row = pool[0] ?? null;
+        }
       }
     }
 

@@ -462,7 +462,7 @@ const SMALL_CAPS_MAP: Record<string, string> = {
 };
 
 const VARIANT_RE =
-  /\b(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|speed up|remix|rmx|live|edit|flip|mashup|mash|blend|bootleg|remake|intro|outro|bpm|acapella|extended|rework|8 bit|8bit|lofi|lo fi|type beat|snippet|teaser|adelanto|previo|pitched|chipmunk|bass boosted|dj mix)\b/i;
+  /\b(karaoke|instrumental|cover|slowed|reverb|8d|nightcore|sped up|spedup|speed up|speedup|spedd up|spped up|acelerada|acelerado|mas rapida|tik tok|tiktok|chipmunk|pitched|pitch up|bass boosted|dj mix|remix|rmx|live|edit|flip|mashup|mash|blend|bootleg|remake|intro|outro|bpm|acapella|extended|rework|8 bit|8bit|lofi|lo fi|type beat|snippet|teaser|adelanto|previo)\b|\b(?:x?(?:1\.[0-9]+|0\.[0-9]+)x?|(?:1|0)\s+[0-9]{1,2}x)\b/i;
 
 const QUERY_STOPWORDS = new Set(["de", "del", "el", "la", "los", "las", "con", "ft", "feat", "featuring", "by", "vs", "por", "y", "a", "en"]);
 const TITLE_NOISE_ALLOWED = new Set([
@@ -533,10 +533,12 @@ export function stripFeatTag(value: string): string {
 
 export function isUnwantedVariant(targetTitle: string, candidateTitle: string, candidateArtist = ""): boolean {
   const foldedTarget = foldText(targetTitle);
-  if (VARIANT_RE.test(foldedTarget)) return false;
+  if (VARIANT_RE.test(foldedTarget) || VARIANT_RE.test(targetTitle)) return false;
   const foldedCand = foldText(candidateTitle);
   const foldedArtist = foldText(candidateArtist);
-  if (VARIANT_RE.test(foldedCand) || VARIANT_RE.test(foldedArtist)) return true;
+  if (VARIANT_RE.test(foldedCand) || VARIANT_RE.test(candidateTitle) || VARIANT_RE.test(foldedArtist) || VARIANT_RE.test(candidateArtist)) {
+    return true;
+  }
   if (!/\bx\b/.test(foldedTarget) && /\bx\b/.test(foldedCand)) return true;
   return false;
 }
@@ -545,6 +547,21 @@ const GENERIC_UPLOADER_RE = /^(youtube|youtube music|soundcloud|audius|desconoci
 
 function stripNonVariantParens(value: string): string {
   return value.replace(/\s*[([][^)\]]*[)\]]/g, " ").replace(/\s{2,}/g, " ").trim();
+}
+
+/**
+ * Strict studio-timing check used when substituting an audio stream for an official track.
+ * Rejects 5%-15% sped-up/slowed copyright-evasion uploads that break playback speed and lyrics sync.
+ */
+export function hasExactTimingMatch(
+  targetDurationSec: number | undefined,
+  candidateDurationSec: number | undefined,
+): boolean {
+  if (!targetDurationSec || targetDurationSec <= 0 || !candidateDurationSec || candidateDurationSec <= 0) {
+    return true;
+  }
+  const tolerance = Math.min(6, Math.max(4, Math.round(targetDurationSec * 0.03)));
+  return Math.abs(targetDurationSec - candidateDurationSec) <= tolerance;
 }
 
 /**
@@ -827,7 +844,7 @@ export function scoreSearchCandidate(
 
   const unwantedVariant = isUnwantedVariant(query, track.title, track.artist);
   if (unwantedVariant) {
-    score -= 115;
+    score -= 420;
   } else if (source === "sc" && exactWordHits === tokens.length && titleWordHits > 0) {
     score += 24;
   } else if (source === "audius" && exactWordHits === tokens.length && titleWordHits > 0) {
@@ -863,6 +880,15 @@ export function rankSearchResults(
   const scored: Array<{ track: Track; score: number; order: number }> = [];
   let order = 0;
 
+  // Build reference durations from official YouTube Music tracks so sped-up/slowed fan uploads are demoted
+  const officialDurations: Array<{ titleWords: string[]; duration: number }> = [];
+  for (const yt of pools.ytMusic) {
+    if (yt.duration >= 50 && !isUnwantedVariant(query, yt.title, yt.artist)) {
+      const titleWords = tokenizeFoldedWords(stripFeatTag(yt.title)).filter((w) => !QUERY_STOPWORDS.has(w));
+      if (titleWords.length > 0) officialDurations.push({ titleWords, duration: yt.duration });
+    }
+  }
+
   const pushPool = (list: Track[], source: SearchPoolSource) => {
     for (let i = 0; i < list.length; i += 1) {
       const track = list[i];
@@ -870,9 +896,24 @@ export function rankSearchResults(
       if (track.duration > 0 && (track.duration < 30 || track.duration > 900)) continue;
       if (/#shorts/i.test(track.title)) continue;
       seen.add(track.id);
+      let score = scoreSearchCandidate(query, track, source, i);
+
+      if ((source === "sc" || source === "audius") && track.duration > 0 && officialDurations.length > 0) {
+        const candWords = new Set(tokenizeFoldedWords(stripFeatTag(track.title)));
+        const matchedRef = officialDurations.find((ref) =>
+          ref.titleWords.every((w) => candWords.has(w)),
+        );
+        if (matchedRef) {
+          const tol = Math.max(7, Math.round(matchedRef.duration * 0.045));
+          if (Math.abs(matchedRef.duration - track.duration) > tol) {
+            score -= 280;
+          }
+        }
+      }
+
       scored.push({
         track,
-        score: scoreSearchCandidate(query, track, source, i),
+        score,
         order: order++,
       });
     }

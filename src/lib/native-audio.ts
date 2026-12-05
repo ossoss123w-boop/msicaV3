@@ -27,6 +27,7 @@ let dspAttached = false;
 let loadSerial = 0;
 let stallTimer = 0;
 let fadeTimer = 0;
+let pendingStartSeek: number | null = null;
 
 const hooks: NativeAudioHooks = {
   onPlay: () => undefined,
@@ -103,13 +104,47 @@ export function ensureNativeAudio(): HTMLAudioElement {
     if (isPriming) return;
     hooks.onEnded();
   });
+  el.addEventListener("seeked", () => {
+    if (isPriming || pendingStartSeek === null) return;
+    if (Math.abs((el.currentTime || 0) - pendingStartSeek) <= 1.5) {
+      pendingStartSeek = null;
+    }
+  });
   el.addEventListener("timeupdate", () => {
     clearStallTimer();
     if (isPriming) return;
+    if (pendingStartSeek !== null) {
+      const target = pendingStartSeek;
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+      const clamped = dur > 1 ? Math.min(target, Math.max(0, dur - 0.5)) : target;
+      if (Math.abs((el.currentTime || 0) - clamped) > 0.75 && el.readyState >= 1) {
+        try {
+          el.currentTime = clamped;
+          return;
+        } catch {
+          /* wait until seekable */
+        }
+      } else {
+        pendingStartSeek = null;
+      }
+    }
     hooks.onTimeUpdate(el.currentTime || 0, Number.isFinite(el.duration) ? el.duration : 0);
   });
   el.addEventListener("loadedmetadata", () => {
     if (isPriming) return;
+    if (pendingStartSeek !== null) {
+      const target = pendingStartSeek;
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+      const clamped = dur > 1 ? Math.min(target, Math.max(0, dur - 0.5)) : target;
+      try {
+        el.currentTime = clamped;
+        pendingStartSeek = null;
+        hooks.onTimeUpdate(clamped, dur);
+        return;
+      } catch {
+        /* fallback to timeupdate/canplay */
+      }
+    }
     hooks.onTimeUpdate(el.currentTime || 0, Number.isFinite(el.duration) ? el.duration : 0);
   });
   const scheduleStallKick = () => {
@@ -217,14 +252,31 @@ function isHlsStream(url: string, kind?: ResolvedStreamKind | null): boolean {
   return /\.m3u8(\?|$)/i.test(url);
 }
 
-export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKind = "stream") {
+export async function loadAndPlayNativeAudio(
+  url: string,
+  kind: ResolvedStreamKind = "stream",
+  startAtSeconds = 0,
+) {
   const el = ensureNativeAudio();
   isPriming = false;
   loadSerial += 1;
   const serial = loadSerial;
+  el.defaultPlaybackRate = 1;
+  el.playbackRate = 1;
+  pendingStartSeek = startAtSeconds > 0.5 ? startAtSeconds : null;
 
   if (loadedUrl === url && loadedKind === kind && el.readyState >= 2) {
     isSwitchingSource = false;
+    if (pendingStartSeek !== null) {
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+      const clamped = dur > 1 ? Math.min(pendingStartSeek, Math.max(0, dur - 0.5)) : pendingStartSeek;
+      try {
+        el.currentTime = clamped;
+      } catch {
+        /* ignore */
+      }
+      pendingStartSeek = null;
+    }
     await el.play();
     return;
   }
@@ -252,6 +304,7 @@ export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKi
         enableWorker: false,
         lowLatencyMode: false,
         startLevel: -1,
+        ...(pendingStartSeek !== null ? { startPosition: pendingStartSeek } : {}),
       });
       hlsInstance = hls;
       let recoveredNetwork = false;
@@ -444,6 +497,7 @@ export function pauseNativeAudioWithFade(fadeEnabled: boolean, targetVolume: num
 
 export function stopNativeAudio() {
   isPriming = false;
+  pendingStartSeek = null;
   destroyHls();
   loadedUrl = null;
   loadedKind = null;
@@ -452,6 +506,7 @@ export function stopNativeAudio() {
 }
 
 export function seekNativeAudio(seconds: number) {
+  pendingStartSeek = null;
   if (!audioEl) return;
   try {
     audioEl.currentTime = Math.max(0, seconds);
@@ -470,16 +525,20 @@ export function setNativeAudioVolume(volume: number, useLogCurve = false) {
 export function setNativeAudioPace(speed: number, keepPitch: boolean, transposeSemitones = 0) {
   if (!audioEl) return;
   const pitchFactor = Math.pow(2, Math.max(-12, Math.min(12, transposeSemitones)) / 12);
-  const effectiveRate = keepPitch ? speed : speed * pitchFactor;
-  audioEl.playbackRate = Math.max(0.5, Math.min(2.0, effectiveRate));
+  const rawRate = keepPitch ? speed : speed * pitchFactor;
+  const clamped = Math.max(0.5, Math.min(2.0, rawRate));
+  const normalized = Math.abs(clamped - 1) < 0.001 ? 1 : clamped;
+  audioEl.defaultPlaybackRate = normalized;
+  audioEl.playbackRate = normalized;
+  const preserve = normalized === 1 ? true : keepPitch;
   const anyEl = audioEl as HTMLAudioElement & {
     preservesPitch?: boolean;
     webkitPreservesPitch?: boolean;
     mozPreservesPitch?: boolean;
   };
-  if ("preservesPitch" in anyEl) anyEl.preservesPitch = keepPitch;
-  if ("webkitPreservesPitch" in anyEl) anyEl.webkitPreservesPitch = keepPitch;
-  if ("mozPreservesPitch" in anyEl) anyEl.mozPreservesPitch = keepPitch;
+  if ("preservesPitch" in anyEl) anyEl.preservesPitch = preserve;
+  if ("webkitPreservesPitch" in anyEl) anyEl.webkitPreservesPitch = preserve;
+  if ("mozPreservesPitch" in anyEl) anyEl.mozPreservesPitch = preserve;
 }
 
 export async function setNativeAudioOutputDevice(deviceId: string) {
@@ -501,8 +560,9 @@ export function isNativeAudioPaused(): boolean {
 
 export function readNativeAudioTimes() {
   if (!audioEl || isPriming) return { progress: 0, duration: 0 };
+  const current = audioEl.currentTime || 0;
   return {
-    progress: audioEl.currentTime || 0,
+    progress: pendingStartSeek !== null && current < 0.5 ? pendingStartSeek : current,
     duration: Number.isFinite(audioEl.duration) ? audioEl.duration : 0,
   };
 }

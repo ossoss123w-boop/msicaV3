@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   detectTransferInput,
   foldText,
+  hasExactTimingMatch,
   isStrictTrackMatch,
   isUnwantedVariant,
   parseAppleMusicHtml,
@@ -424,6 +425,33 @@ test("parseYouTubePlaylistHtml and parseAppleMusicHtml extract playlist tracks c
   assert.equal(appleParsed.name, "Top España");
   assert.equal(appleParsed.items[0]?.title, "Pelele");
   assert.equal(appleParsed.items[0]?.durationSec, 192);
+});
+
+test("hasExactTimingMatch and isUnwantedVariant reject copyright-evading sped-up uploads", () => {
+  assert.equal(hasExactTimingMatch(279, 278), true);
+  assert.equal(hasExactTimingMatch(279, 274), true);
+  assert.equal(hasExactTimingMatch(279, 261), false);
+  assert.equal(hasExactTimingMatch(292, 265), false);
+  assert.equal(hasExactTimingMatch(186, 165), false);
+
+  assert.equal(isUnwantedVariant("ADIVINO", "ADIVINO (speedup)"), true);
+  assert.equal(isUnwantedVariant("ADIVINO", "ADIVINO spedup tiktok"), true);
+  assert.equal(isUnwantedVariant("Columbia", "Columbia version acelerada"), true);
+  assert.equal(isUnwantedVariant("Columbia", "Columbia 1.25x"), true);
+  assert.equal(isUnwantedVariant("Columbia", "Columbia"), false);
+});
+
+test("rankSearchResults demotes sped-up SoundCloud fan uploads below 1.0x official tracks", () => {
+  const ranked = rankSearchResults("myke towers adivino", {
+    ytMusic: [
+      { id: "ytm_adivino", title: "ADIVINO", artist: "Myke Towers & Bad Bunny", duration: 279, engine: "youtube" },
+    ],
+    ytHtml: [],
+    sc: [
+      { id: "sc:1808695617", title: "ADIVINO", artist: "Myke Towers", duration: 261, engine: "stream" },
+    ],
+  });
+  assert.equal(ranked[0]?.id, "ytm_adivino");
 });
 
 
