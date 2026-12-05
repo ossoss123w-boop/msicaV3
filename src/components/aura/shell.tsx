@@ -10,6 +10,7 @@ import {
   togglePlay,
 } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
+import { refreshExternalPipTheme } from "@/lib/pip-mini-player";
 import { usePrefs } from "@/lib/prefs";
 import { resolveFontStack, getThemePreset, resolvePresetAccent } from "@/lib/ytm-themes";
 import { OfflineIndicator } from "@/components/pwa-controls";
@@ -107,6 +108,7 @@ export function Shell({ youtubeSlot }: { youtubeSlot?: React.ReactNode }) {
     root.dataset.motion = prefs.motion ? "on" : "off";
     root.dataset.compact = prefs.compact ? "on" : "off";
     root.dataset.blur = effectiveBlurPct > 0 ? "on" : "off";
+    refreshExternalPipTheme();
   }, [
     prefs.themeId,
     prefs.themeMode,

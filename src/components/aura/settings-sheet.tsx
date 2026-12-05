@@ -33,6 +33,7 @@ import {
 } from "@/lib/eq-presets";
 import { artwork, onArtworkError } from "@/lib/media";
 import { syncAudioPrefsToEngines } from "@/lib/playback";
+import { toggleExternalMiniPlayer, useExternalPip } from "@/lib/pip-mini-player";
 import { useCurrentTrack, usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
 import type {
@@ -176,6 +177,7 @@ export function SettingsSheet() {
   const currentTrack = useCurrentTrack();
 
   const prefs = usePrefs();
+  const externalPip = useExternalPip();
   const [audioDevices, setAudioDevices] = useState<{ deviceId: string; label: string }[]>([]);
   const [bgUrlInput, setBgUrlInput] = useState("");
   const [bgError, setBgError] = useState<string | null>(null);
@@ -882,6 +884,28 @@ export function SettingsSheet() {
             {/* 9. MINI PLAYER */}
             {tab === "mini" ? (
               <div className="panel p-4 space-y-3">
+                <div className="p-3 rounded-xl bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)] border border-[color-mix(in_oklab,var(--color-accent)_32%,transparent)] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <strong className="block text-sm font-bold">Flotar sobre otras páginas y apps (PiP)</strong>
+                    <span className="block text-xs text-[var(--color-muted)]">
+                      Mantiene este mini reproductor siempre visible aunque cambies de pestaña o abras Discord, Instagram u otras webs.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="solid-btn !min-h-9 text-xs shrink-0"
+                    onClick={() => void toggleExternalMiniPlayer()}
+                  >
+                    {externalPip.mode !== "closed" ? "Cerrar ventana flotante" : "Sacar fuera de la página"}
+                  </button>
+                </div>
+
+                <SettingSwitch
+                  label="Abrir automáticamente al cambiar de pestaña"
+                  hint="Activa el Mini reproductor flotante al salir de la pestaña en Chrome"
+                  checked={prefs.miniAutoPip}
+                  onChange={(v) => prefs.updatePrefs({ miniAutoPip: v })}
+                />
                 <SettingSwitch label="Mostrar Mini reproductor flotante (Ctrl+M)" checked={prefs.miniOpen} onChange={(v) => prefs.updatePrefs({ miniOpen: v })} />
                 <SettingSwitch label="Modo pastilla compacta" checked={prefs.miniPill} onChange={(v) => prefs.updatePrefs({ miniPill: v })} />
                 <SettingSwitch label="Pastilla extendida (Anterior / Siguiente)" checked={prefs.miniPillExtended} onChange={(v) => prefs.updatePrefs({ miniPillExtended: v })} />

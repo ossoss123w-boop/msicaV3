@@ -40,6 +40,7 @@ import {
   shouldRunKeepaliveDuringTransition,
   shuffleQueuePreservingCurrent,
 } from "./playback-logic";
+import { openExternalMiniPlayer } from "./pip-mini-player";
 import { usePlayer } from "./player";
 import { usePrefs } from "./prefs";
 import type { Track } from "./types";
@@ -1120,6 +1121,12 @@ export function installMediaSession() {
   // Clear 10s jump handlers so iOS/Android lock screens always show Previous / Next track buttons
   bind("seekbackward", null);
   bind("seekforward", null);
+  // Chrome 120+ automatic Picture-in-Picture on tab switch
+  bind("enterpictureinpicture" as MediaSessionAction, () => {
+    if (usePrefs.getState().miniAutoPip) {
+      void openExternalMiniPlayer();
+    }
+  });
 }
 
 if (typeof window !== "undefined") {

@@ -166,6 +166,7 @@ export type PrefsData = {
   miniCoverBlur: number;
   miniCoverOpacity: number;
   miniPinned: boolean;
+  miniAutoPip: boolean;
   miniPos: { x: number; y: number } | null;
 
   // App Icon & Connections & Discord
@@ -413,6 +414,7 @@ const INITIAL_DATA: PrefsData = {
   miniCoverBlur: 18,
   miniCoverOpacity: 44,
   miniPinned: true,
+  miniAutoPip: true,
   miniPos: null,
 
   appIcon: "bymonta",
