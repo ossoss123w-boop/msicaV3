@@ -72,12 +72,12 @@ export function SettingsButton() {
   const imageUrl = usePrefs((state) => state.imageUrl);
   const motion = usePrefs((state) => state.motion);
   const compact = usePrefs((state) => state.compact);
-  const blur = usePrefs((state) => state.blur);
+  const glassBlur = usePrefs((state) => state.glassBlur);
   const setScene = usePrefs((state) => state.setScene);
   const setImageUrl = usePrefs((state) => state.setImageUrl);
   const setMotion = usePrefs((state) => state.setMotion);
   const setCompact = usePrefs((state) => state.setCompact);
-  const setBlur = usePrefs((state) => state.setBlur);
+  const setGlassBlur = usePrefs((state) => state.setGlassBlur);
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -188,7 +188,28 @@ export function SettingsButton() {
           <div className="toggle-list">
             <Toggle label="Animaciones" hint="Movimiento de tarjetas y fondo" on={motion} onClick={() => setMotion(!motion)} />
             <Toggle label="Modo compacto" hint="Menos aire entre paneles" on={compact} onClick={() => setCompact(!compact)} />
-            <Toggle label="Desenfoque" hint="Efecto cristal en los paneles" on={blur} onClick={() => setBlur(!blur)} />
+            <div className="py-2 px-0.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <strong className="block text-sm font-semibold">Modo desenfocado</strong>
+                  <span className="track-artist">Desenfoque en barra izquierda, reproductor y paneles</span>
+                </div>
+                <span className="text-xs font-mono font-semibold text-[var(--color-accent)]">{glassBlur}%</span>
+              </div>
+              <input
+                type="range"
+                className="range"
+                aria-label="Modo desenfocado"
+                min={0}
+                max={100}
+                step={1}
+                value={glassBlur}
+                style={{
+                  background: `linear-gradient(to right, var(--color-accent) ${glassBlur}%, color-mix(in oklab, var(--color-fg) 22%, transparent) ${glassBlur}%)`,
+                }}
+                onChange={(event) => setGlassBlur(Number(event.target.value))}
+              />
+            </div>
           </div>
           <p className="note">
             Incluye controles multimedia en pantalla de bloqueo y reproducción sin conexión para los archivos MP3 que

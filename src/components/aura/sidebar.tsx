@@ -80,8 +80,13 @@ export function Sidebar() {
 
   return (
     <aside className={`side glass ${collapsed ? "is-collapsed" : ""}`} aria-label="Biblioteca">
-      <div className="flex items-center justify-between gap-1.5">
-        <button type="button" className="logo-row min-w-0" onClick={() => setView("home")} title={BRAND.name}>
+      <div className={collapsed ? "flex flex-col items-center gap-1.5 w-full" : "flex items-center justify-between gap-1.5"}>
+        <button
+          type="button"
+          className={collapsed ? "logo-row w-full justify-center" : "logo-row min-w-0 flex-1"}
+          onClick={() => setView("home")}
+          title={BRAND.name}
+        >
           <span className="logo-badge" aria-hidden="true">
             <Logo className="logo-mark" />
           </span>

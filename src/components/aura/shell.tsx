@@ -92,11 +92,21 @@ export function Shell({ youtubeSlot }: { youtubeSlot?: React.ReactNode }) {
     root.style.setProperty("--ytm-sidebar-w", `${Math.max(188, Math.min(340, prefs.sidebarWidth || 236))}px`);
     root.style.fontSize = `${Math.max(80, Math.min(130, prefs.zoom || 100))}%`;
 
+    const effectiveBlurPct = prefs.blur ? Math.max(0, Math.min(100, prefs.glassBlur ?? 50)) : 0;
+    const glassBlurPx = Math.round((effectiveBlurPct / 100) * 32);
+    const glassAlphaPct = Math.round(12 + (effectiveBlurPct / 100) * 66);
+    const scrimTopPct = Math.round(14 + (effectiveBlurPct / 100) * 28);
+    const scrimBotPct = Math.round(32 + (effectiveBlurPct / 100) * 38);
+    root.style.setProperty("--ytm-glass-blur", `${glassBlurPx}px`);
+    root.style.setProperty("--ytm-glass-alpha", `${glassAlphaPct}%`);
+    root.style.setProperty("--ytm-image-scrim-top", `${scrimTopPct}%`);
+    root.style.setProperty("--ytm-image-scrim-bot", `${scrimBotPct}%`);
+
     root.dataset.barStyle = preset.playerBar;
     root.dataset.sidebarCollapsed = prefs.sidebarCollapsed ? "true" : "false";
     root.dataset.motion = prefs.motion ? "on" : "off";
     root.dataset.compact = prefs.compact ? "on" : "off";
-    root.dataset.blur = prefs.blur ? "on" : "off";
+    root.dataset.blur = effectiveBlurPct > 0 ? "on" : "off";
   }, [
     prefs.themeId,
     prefs.themeMode,
@@ -109,6 +119,7 @@ export function Shell({ youtubeSlot }: { youtubeSlot?: React.ReactNode }) {
     prefs.motion,
     prefs.compact,
     prefs.blur,
+    prefs.glassBlur,
   ]);
 
   // Initial start page + audio engine sync

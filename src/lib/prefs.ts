@@ -63,6 +63,7 @@ export type PrefsData = {
   motion: boolean;
   compact: boolean;
   blur: boolean;
+  glassBlur: number;
   liked: string[];
   localTrackIds: string[];
   offlineTrackIds: string[];
@@ -203,6 +204,7 @@ export type PrefsActions = {
   setMotion: (motion: boolean) => void;
   setCompact: (compact: boolean) => void;
   setBlur: (blur: boolean) => void;
+  setGlassBlur: (glassBlur: number) => void;
   updatePrefs: (patch: Partial<PrefsData>) => void;
   toggleLike: (track: Track) => boolean;
   toggleDislike: (track: Track) => boolean;
@@ -316,6 +318,7 @@ const INITIAL_DATA: PrefsData = {
   motion: true,
   compact: false,
   blur: true,
+  glassBlur: 50,
   liked: [],
   localTrackIds: [],
   offlineTrackIds: [],
@@ -448,7 +451,15 @@ export const usePrefs = create<PrefsState>()(
       setMuted: (muted) => set({ muted }),
       setMotion: (motion) => set({ motion }),
       setCompact: (compact) => set({ compact }),
-      setBlur: (blur) => set({ blur }),
+      setBlur: (blur) =>
+        set((state) => ({
+          blur,
+          glassBlur: blur ? (state.glassBlur > 0 ? state.glassBlur : 50) : 0,
+        })),
+      setGlassBlur: (glassBlur) => {
+        const clamped = Math.max(0, Math.min(100, Math.round(glassBlur)));
+        set({ glassBlur: clamped, blur: clamped > 0 });
+      },
       updatePrefs: (patch) => set((state) => ({ ...state, ...patch })),
       toggleLike: (track) => {
         const wasLiked = get().liked.includes(track.id);

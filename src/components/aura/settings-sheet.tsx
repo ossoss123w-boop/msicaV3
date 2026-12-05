@@ -545,7 +545,28 @@ export function SettingsSheet() {
                   <SettingSwitch label="Mostrar siempre el punto de la barra de progreso" checked={prefs.alwaysSeekKnob} onChange={(v) => prefs.updatePrefs({ alwaysSeekKnob: v })} />
                   <SettingSwitch label="Fondo dinámico animado (Kawarp)" checked={prefs.animBg} onChange={(v) => prefs.updatePrefs({ animBg: v })} />
                   <SettingSwitch label="Fondo color sólido plano" checked={prefs.flatBg} onChange={(v) => prefs.updatePrefs({ flatBg: v })} />
-                  <SettingSwitch label="Desenfoque cristal en paneles" checked={prefs.blur} onChange={(v) => prefs.updatePrefs({ blur: v })} />
+                  <div className="py-2 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <div>
+                        <strong className="block text-sm font-semibold">Modo desenfocado (barra y paneles)</strong>
+                        <span className="text-[var(--color-muted)]">0% deja el fondo totalmente nítido y transparente · 100% desenfoque máximo</span>
+                      </div>
+                      <span className="font-mono font-semibold text-[var(--color-accent)]">{prefs.glassBlur}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="range"
+                      aria-label="Modo desenfocado en barra y paneles"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={prefs.glassBlur}
+                      style={{
+                        background: `linear-gradient(to right, var(--color-accent) ${prefs.glassBlur}%, color-mix(in oklab, var(--color-fg) 22%, transparent) ${prefs.glassBlur}%)`,
+                      }}
+                      onChange={(e) => prefs.setGlassBlur(Number(e.target.value))}
+                    />
+                  </div>
                   <SettingSwitch label="Modo compacto" checked={prefs.compact} onChange={(v) => prefs.updatePrefs({ compact: v })} />
                   <SettingSwitch label="Pulso con la música" checked={prefs.pulseWithMusic} onChange={(v) => prefs.updatePrefs({ pulseWithMusic: v })} />
                   <SettingSwitch label="Visualizador de barras en Ahora suena" checked={prefs.visualizer} onChange={(v) => prefs.updatePrefs({ visualizer: v })} />
