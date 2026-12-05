@@ -1,5 +1,6 @@
 import Hls from "hls.js";
 import type { ResolvedStreamKind } from "./api";
+import { applyLogVolumeCurve, audioDsp, canAttachWebAudioForUrl } from "./audio-dsp";
 import { buildSilentWavBytes, shouldUseNativeHls } from "./playback-logic";
 
 type NativeAudioHooks = {
@@ -22,8 +23,10 @@ let loadedKind: ResolvedStreamKind | null = null;
 let isPriming = false;
 let isSwitchingSource = false;
 let audioUnlocked = false;
+let dspAttached = false;
 let loadSerial = 0;
 let stallTimer = 0;
+let fadeTimer = 0;
 
 const hooks: NativeAudioHooks = {
   onPlay: () => undefined,
@@ -322,6 +325,13 @@ export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKi
       return;
     }
 
+    // Only enable crossOrigin="anonymous" for verified CORS-open or local/blob URLs (never 302 SoundCloud redirects)
+    const allowCors = !url.includes("sc=") && canAttachWebAudioForUrl(url);
+    if (!dspAttached) {
+      if (allowCors) el.crossOrigin = "anonymous";
+      else el.removeAttribute("crossorigin");
+    }
+
     // Assign src without unnecessary el.load() when already unlocked so iOS/Android
     // keep the active background OS audio session across track transitions,
     // except when clearing a prior MediaSource/HLS attachment.
@@ -364,6 +374,17 @@ export async function loadAndPlayNativeAudio(url: string, kind: ResolvedStreamKi
   }
 }
 
+export function tryAttachAudioDspIfSafe(url?: string): boolean {
+  if (!audioEl) return false;
+  if (dspAttached) return true;
+  const activeSrc = url ?? loadedUrl ?? "";
+  if (!activeSrc || activeSrc.includes("sc=") || !canAttachWebAudioForUrl(activeSrc)) {
+    return false;
+  }
+  dspAttached = audioDsp.attach(audioEl);
+  return dspAttached;
+}
+
 export async function playNativeAudio() {
   isPriming = false;
   isSwitchingSource = false;
@@ -385,6 +406,42 @@ export function pauseNativeAudio() {
   audioEl.pause();
 }
 
+export function pauseNativeAudioWithFade(fadeEnabled: boolean, targetVolume: number, useLogCurve: boolean): Promise<void> {
+  isPriming = false;
+  if (!audioEl) return Promise.resolve();
+  if (fadeTimer && typeof window !== "undefined") {
+    window.clearInterval(fadeTimer);
+    fadeTimer = 0;
+  }
+  if (!fadeEnabled || typeof window === "undefined" || audioEl.paused) {
+    audioEl.pause();
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const startVol = audioEl?.volume ?? 0;
+    const steps = 8;
+    let step = 0;
+    fadeTimer = window.setInterval(() => {
+      step += 1;
+      if (!audioEl) {
+        window.clearInterval(fadeTimer);
+        fadeTimer = 0;
+        resolve();
+        return;
+      }
+      const ratio = Math.max(0, 1 - step / steps);
+      audioEl.volume = startVol * ratio;
+      if (step >= steps) {
+        window.clearInterval(fadeTimer);
+        fadeTimer = 0;
+        audioEl.pause();
+        audioEl.volume = applyLogVolumeCurve(targetVolume, useLogCurve);
+        resolve();
+      }
+    }, 22);
+  });
+}
+
 export function stopNativeAudio() {
   isPriming = false;
   destroyHls();
@@ -403,11 +460,38 @@ export function seekNativeAudio(seconds: number) {
   }
 }
 
-export function setNativeAudioVolume(volume: number) {
+export function setNativeAudioVolume(volume: number, useLogCurve = false) {
   if (!audioEl) return;
-  const normalized = Math.min(1, Math.max(0, volume / 100));
+  const normalized = applyLogVolumeCurve(volume, useLogCurve);
   audioEl.volume = normalized;
   audioEl.muted = normalized <= 0;
+}
+
+export function setNativeAudioPace(speed: number, keepPitch: boolean, transposeSemitones = 0) {
+  if (!audioEl) return;
+  const pitchFactor = Math.pow(2, Math.max(-12, Math.min(12, transposeSemitones)) / 12);
+  const effectiveRate = keepPitch ? speed : speed * pitchFactor;
+  audioEl.playbackRate = Math.max(0.5, Math.min(2.0, effectiveRate));
+  const anyEl = audioEl as HTMLAudioElement & {
+    preservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+    mozPreservesPitch?: boolean;
+  };
+  if ("preservesPitch" in anyEl) anyEl.preservesPitch = keepPitch;
+  if ("webkitPreservesPitch" in anyEl) anyEl.webkitPreservesPitch = keepPitch;
+  if ("mozPreservesPitch" in anyEl) anyEl.mozPreservesPitch = keepPitch;
+}
+
+export async function setNativeAudioOutputDevice(deviceId: string) {
+  if (!audioEl) return;
+  const anyEl = audioEl as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+  if (typeof anyEl.setSinkId === "function") {
+    try {
+      await anyEl.setSinkId(deviceId || "");
+    } catch {
+      /* browser rejected sinkId */
+    }
+  }
 }
 
 export function isNativeAudioPaused(): boolean {
@@ -422,3 +506,4 @@ export function readNativeAudioTimes() {
     duration: Number.isFinite(audioEl.duration) ? audioEl.duration : 0,
   };
 }
+

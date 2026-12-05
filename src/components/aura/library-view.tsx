@@ -1,48 +1,104 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft, Disc3, Download, Heart, History, ListMusic, Trash2, Upload } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  BookmarkCheck,
+  Disc3,
+  Heart,
+  Pencil,
+  Pin,
+  Play,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  User,
+} from "lucide-react";
 import { searchTracksApi } from "@/lib/api";
-import { searchCatalog, tracksFrom } from "@/lib/catalog";
+import { PLAYLISTS, tracksFrom } from "@/lib/catalog";
 import { saveLocalAudioFiles } from "@/lib/local-library";
 import { artwork, formatTime, onArtworkError } from "@/lib/media";
-import { useOfflineDownloads } from "@/lib/offline-download";
-import { collectOfflineTrackIds } from "@/lib/offline-parsers";
 import { playTrack } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
-import type { Track } from "@/lib/types";
-import { OfflineDownloadButton, OfflinePlaylistButton } from "@/components/aura/offline-button";
-import { NewPlaylistButton } from "@/components/aura/playlist-dialog";
+import type { LibTab, Track } from "@/lib/types";
+import { OfflinePlaylistButton } from "./offline-button";
+import { OfflineView } from "./offline-view";
+import { NewPlaylistButton } from "./playlist-dialog";
+import { TrackActionIcons, TrackCard } from "./track-card";
 
-function TrackRows({
+const LIBRARY_TABS: { id: LibTab; label: string }[] = [
+  { id: "playlists", label: "Listas" },
+  { id: "saved", label: "Guardadas" },
+  { id: "songs", label: "Me gusta" },
+  { id: "albums", label: "Álbumes" },
+  { id: "artists", label: "Artistas" },
+  { id: "podcasts", label: "Pódcasts" },
+  { id: "history", label: "Historial" },
+  { id: "uploads", label: "Subidas" },
+  { id: "downloads", label: "Descargas" },
+];
+
+export function TrackRows({
   tracks,
+  empty,
+  removeLabel,
   onRemove,
+  emptyAction,
 }: {
   tracks: Track[];
-  onRemove?: (track: Track) => void;
+  empty: string;
+  removeLabel?: string;
+  onRemove?: (id: string) => void;
+  emptyAction?: { label: string; onClick: () => void };
 }) {
-  const offlineTrackIds = usePrefs((state) => state.offlineTrackIds);
-  const artRevision = useOfflineDownloads((state) => state.artRevision);
+  const disliked = usePrefs((state) => state.disliked);
+  const dimDisliked = usePrefs((state) => state.ratingPrefs.dimDisliked);
+  const openArtist = usePlayer((state) => state.openArtist);
 
-  if (!tracks.length) return <p className="note">Todavía no hay canciones aquí.</p>;
+  if (tracks.length === 0) {
+    return (
+      <div className="panel p-6 mt-3">
+        <p className="note !mt-0">{empty}</p>
+        {emptyAction ? (
+          <button type="button" className="solid-btn mt-3" onClick={emptyAction.onClick}>
+            {emptyAction.label}
+          </button>
+        ) : null}
+      </div>
+    );
+  }
   return (
-    <ul className="track-list" data-art-rev={artRevision}>
+    <ul className="track-list">
       {tracks.map((track) => {
-        const isOffline =
-          track.engine === "local" || track.id.startsWith("local:") || offlineTrackIds.includes(track.id);
+        const isDisliked = disliked.includes(track.id);
         return (
           <li key={track.id}>
-            <div className="track-line glass">
+            <div className={`track-line glass ${isDisliked && dimDisliked ? "opacity-45" : ""}`}>
               <button type="button" className="result-row bare" onClick={() => void playTrack(track, tracks)}>
                 <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
                 <span>
                   <span className="result-title clamp-2">{track.title}</span>
-                  <span className="result-artist">{isOffline ? `${track.artist} · Offline` : track.artist}</span>
+                  <span
+                    className="result-artist hover:underline"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (track.artist) openArtist(track.artist);
+                    }}
+                  >
+                    {track.artist}
+                  </span>
                 </span>
-                <span className="result-artist">{formatTime(track.duration)}</span>
+                <span className="result-artist">{track.duration ? formatTime(track.duration) : ""}</span>
               </button>
-              <OfflineDownloadButton track={track} />
+              <TrackActionIcons track={track} compact />
               {onRemove ? (
-                <button type="button" className="danger" aria-label={`Quitar ${track.title}`} onClick={() => onRemove(track)}>
+                <button
+                  type="button"
+                  className="danger"
+                  aria-label={removeLabel ?? `Quitar ${track.title}`}
+                  onClick={() => onRemove(track.id)}
+                >
                   <Trash2 />
                 </button>
               ) : null}
@@ -54,16 +110,374 @@ function TrackRows({
   );
 }
 
-export function HistoryView() {
+export function UnifiedLibraryView() {
+  const libTab = usePlayer((state) => state.libTab);
+  const setLibTab = usePlayer((state) => state.setLibTab);
+  const setView = usePlayer((state) => state.setView);
+  const openArtist = usePlayer((state) => state.openArtist);
+  const openAlbum = usePlayer((state) => state.openAlbum);
+
+  const userPlaylists = usePrefs((state) => state.userPlaylists);
+  const pinnedIds = usePrefs((state) => state.pinnedPlaylistIds);
+  const togglePinPlaylist = usePrefs((state) => state.togglePinPlaylist);
+  const savedSongIds = usePrefs((state) => state.savedSongIds);
+  const liked = usePrefs((state) => state.liked);
   const recents = usePrefs((state) => state.recents);
+  const localTrackIds = usePrefs((state) => state.localTrackIds);
+  const followedArtists = usePrefs((state) => state.followedArtists);
+  const savedAlbumIds = usePrefs((state) => state.savedAlbumIds);
   const known = usePrefs((state) => state.known);
-  const tracks = tracksFrom(recents, known);
+  const showPodcasts = usePrefs((state) => state.showPodcasts);
+  const addLocalTracks = usePrefs((state) => state.addLocalTracks);
+  const removeLocalTrack = usePrefs((state) => state.removeLocalTrack);
+  const toggleSavedSong = usePrefs((state) => state.toggleSavedSong);
+
+  const [filter, setFilter] = useState("");
+  const [sortBy, setSortBy] = useState<"recent" | "az" | "count">("recent");
+  const [draggingFiles, setDraggingFiles] = useState(false);
+
+  const visibleTabs = LIBRARY_TABS.filter((t) => (t.id === "podcasts" ? showPodcasts : true));
+  const needle = filter.trim().toLowerCase();
+
+  const sortedPlaylists = useMemo(() => {
+    const filtered = userPlaylists.filter((p) => !needle || p.name.toLowerCase().includes(needle));
+    return [...filtered].sort((a, b) => {
+      const ap = pinnedIds.includes(a.id) ? 0 : 1;
+      const bp = pinnedIds.includes(b.id) ? 0 : 1;
+      if (ap !== bp) return ap - bp;
+      if (sortBy === "az") return a.name.localeCompare(b.name);
+      if (sortBy === "count") return b.trackIds.length - a.trackIds.length;
+      return 0;
+    });
+  }, [userPlaylists, pinnedIds, needle, sortBy]);
+
+  const filterTracks = (list: Track[]) =>
+    needle
+      ? list.filter(
+          (t) => t.title.toLowerCase().includes(needle) || t.artist.toLowerCase().includes(needle),
+        )
+      : list;
+
+  const savedTracks = filterTracks(tracksFrom(savedSongIds, known));
+  const likedTracks = filterTracks(tracksFrom(liked, known));
+  const recentTracks = filterTracks(tracksFrom(recents, known));
+  const uploadTracks = filterTracks(tracksFrom(localTrackIds, known));
+
+  const derivedArtists = useMemo(() => {
+    const counts = new Map<string, Track[]>();
+    const pool = [...likedTracks, ...recentTracks, ...savedTracks];
+    for (const track of pool) {
+      const primary = track.artist.split(/[,&·]/)[0]?.trim() || track.artist;
+      const arr = counts.get(primary) ?? [];
+      arr.push(track);
+      counts.set(primary, arr);
+    }
+    for (const followed of followedArtists) {
+      if (!counts.has(followed)) counts.set(followed, []);
+    }
+    return Array.from(counts.entries())
+      .filter(([name]) => !needle || name.toLowerCase().includes(needle))
+      .map(([name, tracks]) => ({ name, tracks, followed: followedArtists.includes(name) }));
+  }, [likedTracks, recentTracks, savedTracks, followedArtists, needle]);
+
+  const derivedAlbums = useMemo(() => {
+    const editorial = PLAYLISTS.map((p) => ({
+      id: p.id,
+      title: p.name,
+      artist: p.description,
+      tracks: tracksFrom(p.trackIds, known),
+    }));
+    const savedMap = new Map<string, { id: string; title: string; artist: string; tracks: Track[] }>();
+    for (const t of Object.values(known)) {
+      const albTitle = t.album?.trim();
+      if (!albTitle) continue;
+      const key = `${albTitle}::${t.artist}`;
+      if (!savedAlbumIds.includes(key) && !liked.includes(t.id)) continue;
+      const item = savedMap.get(key);
+      if (item) item.tracks.push(t);
+      else savedMap.set(key, { id: key, title: albTitle, artist: t.artist, tracks: [t] });
+    }
+    return [...Array.from(savedMap.values()), ...editorial].filter(
+      (a) => !needle || a.title.toLowerCase().includes(needle) || a.artist.toLowerCase().includes(needle),
+    );
+  }, [known, savedAlbumIds, liked, needle]);
+
+  function handleLocalFiles(files: FileList | null) {
+    if (!files || !files.length) return;
+    void saveLocalAudioFiles(files).then((saved) => {
+      if (saved.length > 0) {
+        addLocalTracks(saved);
+        usePlayer.getState().showToast({
+          message: `${saved.length} pista(s) guardada(s) en Subidas`,
+          kind: "success",
+        });
+      }
+    });
+  }
 
   return (
     <div>
-      <h2>Historial</h2>
-      <p className="note">Lo último que pusiste en este navegador.</p>
-      <TrackRows tracks={tracks} />
+      <div className="library-head">
+        <div>
+          <h2>Biblioteca</h2>
+          <p className="text-xs text-[var(--color-muted)] mt-0.5">
+            Listas, canciones guardadas, historial, subidas locales y música offline.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="ghost-btn glass !min-h-10 text-xs"
+            onClick={() => setView("transfer")}
+          >
+            <ArrowLeftRight className="w-4 h-4" />
+            <span>Transferir playlists</span>
+          </button>
+          <NewPlaylistButton className="plus-btn solid-plus" />
+        </div>
+      </div>
+
+      {/* 9-Tab Bar */}
+      <div className="chips" role="tablist" aria-label="Secciones de biblioteca">
+        {visibleTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={libTab === tab.id}
+            className={`chip !min-h-9 text-xs font-medium ${
+              libTab === tab.id ? "!bg-[var(--color-accent)] !text-[var(--color-accent-fg)]" : ""
+            }`}
+            onClick={() => setLibTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Inline filter + sort */}
+      {libTab !== "downloads" ? (
+        <div className="flex flex-wrap items-center gap-2 mt-3">
+          <div className="search-field glass flex-1 min-w-[12rem] !min-h-10">
+            <Search className="w-4 h-4" />
+            <input
+              id="library-filter-input"
+              type="search"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filtrar en biblioteca (Ctrl+Shift+F)..."
+              aria-label="Filtrar biblioteca"
+            />
+          </div>
+          {libTab === "playlists" ? (
+            <select
+              className="glass rounded-full px-3 py-2 text-xs min-h-10 bg-transparent"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as "recent" | "az" | "count")}
+              aria-label="Ordenar listas"
+            >
+              <option value="recent">Fijadas / Recientes</option>
+              <option value="az">Nombre A–Z</option>
+              <option value="count">Más canciones</option>
+            </select>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Tab Content */}
+      <div className="mt-4">
+        {libTab === "playlists" ? (
+          sortedPlaylists.length === 0 ? (
+            <div className="panel p-6">
+              <p className="note !mt-0">Todavía no has creado listas. Crea una o importa playlists de Spotify, YouTube, SoundCloud o Apple Music.</p>
+              <button type="button" className="solid-btn mt-3" onClick={() => setView("transfer")}>
+                <ArrowLeftRight className="w-4 h-4" />
+                <span>Transferir playlists</span>
+              </button>
+            </div>
+          ) : (
+            <div className="tile-grid">
+              {sortedPlaylists.map((playlist) => {
+                const items = tracksFrom(playlist.trackIds, known);
+                const cover = items[0] ? artwork(items[0]) : null;
+                const isPinned = pinnedIds.includes(playlist.id);
+                return (
+                  <div key={playlist.id} className="tile glass relative group">
+                    <button
+                      type="button"
+                      className="text-left flex flex-col gap-2 w-full bg-transparent border-0 p-0"
+                      onClick={() => setView("playlist", { libraryFocus: playlist.id })}
+                    >
+                      {cover ? (
+                        <img className="tile-cover" src={cover} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+                      ) : (
+                        <span className="tile-mark">{playlist.name[0]?.toUpperCase() ?? "L"}</span>
+                      )}
+                      <span>
+                        <strong className="clamp-2">{playlist.name}</strong>
+                        <p>{playlist.trackIds.length} canciones</p>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`icon-btn !w-8 !h-8 absolute top-2 right-2 bg-black/50 ${
+                        isPinned ? "text-[var(--color-accent)]" : "text-white/80"
+                      }`}
+                      title={isPinned ? "Desfijar" : "Fijar arriba"}
+                      onClick={() => togglePinPlaylist(playlist.id)}
+                    >
+                      <Pin className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : null}
+
+        {libTab === "saved" ? (
+          <TrackRows
+            tracks={savedTracks}
+            empty="Guarda tus canciones favoritas aquí para tenerlas a mano."
+            removeLabel="Quitar de guardadas"
+            onRemove={(id) => {
+              const t = known[id];
+              if (t) toggleSavedSong(t);
+            }}
+          />
+        ) : null}
+
+        {libTab === "songs" ? (
+          <div>
+            {likedTracks[0] ? (
+              <div className="row-actions mb-3">
+                <button type="button" className="solid-btn" onClick={() => void playTrack(likedTracks[0]!, likedTracks)}>
+                  <Play />
+                  <span>Reproducir Me gusta ({likedTracks.length})</span>
+                </button>
+                <OfflinePlaylistButton tracks={likedTracks} />
+              </div>
+            ) : null}
+            <TrackRows
+              tracks={likedTracks}
+              empty="Marca canciones con el corazón para guardarlas en tus Me gusta."
+            />
+          </div>
+        ) : null}
+
+        {libTab === "albums" ? (
+          <div className="tile-grid">
+            {derivedAlbums.map((alb) => (
+              <button
+                key={alb.id}
+                type="button"
+                className="tile glass"
+                onClick={() => {
+                  if (PLAYLISTS.some((p) => p.id === alb.id)) {
+                    setView("playlist", { libraryFocus: alb.id });
+                  } else {
+                    openAlbum({ title: alb.title, artist: alb.artist, tracks: alb.tracks });
+                  }
+                }}
+              >
+                {alb.tracks[0] ? (
+                  <img className="tile-cover" src={artwork(alb.tracks[0])} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+                ) : (
+                  <Disc3 className="w-8 h-8" />
+                )}
+                <span>
+                  <strong className="clamp-2">{alb.title}</strong>
+                  <p className="truncate">{alb.artist}</p>
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {libTab === "artists" ? (
+          derivedArtists.length === 0 ? (
+            <p className="note">Escucha o sigue artistas para verlos agrupados aquí.</p>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+              {derivedArtists.map((art) => (
+                <button
+                  key={art.name}
+                  type="button"
+                  className="panel p-4 flex flex-col items-center text-center gap-2 hover:border-[var(--color-accent)]"
+                  onClick={() => openArtist(art.name)}
+                >
+                  <div className="w-20 h-20 rounded-full overflow-hidden bg-[color-mix(in_oklab,var(--color-fg)_8%,transparent)] grid place-items-center">
+                    {art.tracks[0] ? (
+                      <img className="w-full h-full object-cover" src={artwork(art.tracks[0])} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+                    ) : (
+                      <User className="w-7 h-7" />
+                    )}
+                  </div>
+                  <strong className="text-sm font-semibold truncate w-full">{art.name}</strong>
+                  <span className="text-xs text-[var(--color-muted)]">
+                    {art.followed ? "Siguiendo" : `${art.tracks.length} pista(s)`}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )
+        ) : null}
+
+        {libTab === "podcasts" ? (
+          <div className="panel p-6 text-sm text-[var(--color-muted)]">
+            Activa tus búsquedas de pódcasts en el buscador global para guardar episodios aquí.
+          </div>
+        ) : null}
+
+        {libTab === "history" ? (
+          <TrackRows tracks={recentTracks} empty="Las canciones que escuches aparecerán en tu historial." />
+        ) : null}
+
+        {libTab === "uploads" ? (
+          <div>
+            <div
+              className={`panel p-6 text-center border-2 border-dashed transition-colors ${
+                draggingFiles ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)]" : "border-[color-mix(in_oklab,var(--color-fg)_18%,transparent)]"
+              }`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDraggingFiles(true);
+              }}
+              onDragLeave={() => setDraggingFiles(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDraggingFiles(false);
+                handleLocalFiles(e.dataTransfer.files);
+              }}
+            >
+              <Upload className="w-8 h-8 mx-auto text-[var(--color-accent)] mb-2" />
+              <strong className="block text-sm font-semibold">Arrastra archivos MP3, M4A, WAV, FLAC u OGG aquí</strong>
+              <p className="text-xs text-[var(--color-muted)] mt-1">Se guardan dentro de la app para oírlos offline.</p>
+              <label className="solid-btn mt-3 cursor-pointer">
+                <span>Elegir archivos de audio</span>
+                <input
+                  className="sr-file"
+                  type="file"
+                  accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac"
+                  multiple
+                  onChange={(e) => {
+                    handleLocalFiles(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+            <TrackRows
+              tracks={uploadTracks}
+              empty="No has subido archivos de audio todavía."
+              removeLabel="Eliminar archivo local"
+              onRemove={removeLocalTrack}
+            />
+          </div>
+        ) : null}
+
+        {libTab === "downloads" ? <OfflineView /> : null}
+      </div>
     </div>
   );
 }
@@ -79,72 +493,128 @@ export function LikesView() {
       <div className="library-head">
         <div>
           <h2>Me gusta</h2>
-          <p>{tracks.length} canciones</p>
+          <p className="note">{tracks.length} canciones guardadas</p>
         </div>
         <div className="row-actions">
-          <OfflinePlaylistButton tracks={tracks} />
           {tracks[0] ? (
-            <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0] as Track, tracks)}>
-              Reproducir
+            <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0]!, tracks)}>
+              <Play />
+              <span>Reproducir todo</span>
+            </button>
+          ) : null}
+          <OfflinePlaylistButton tracks={tracks} />
+        </div>
+      </div>
+      <TrackRows
+        tracks={tracks}
+        empty="Las canciones con corazón aparecerán aquí."
+        removeLabel="Quitar Me gusta"
+        onRemove={(id) => {
+          const t = tracks.find((x) => x.id === id);
+          if (t) toggleLike(t);
+        }}
+      />
+    </div>
+  );
+}
+
+export function HistoryView() {
+  const recents = usePrefs((state) => state.recents);
+  const known = usePrefs((state) => state.known);
+  const tracks = tracksFrom(recents, known);
+
+  return (
+    <div>
+      <div className="library-head">
+        <div>
+          <h2>Historial</h2>
+          <p className="note">Lo último que ha sonado</p>
+        </div>
+        <div className="row-actions">
+          {tracks[0] ? (
+            <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0]!, tracks)}>
+              <Play />
+              <span>Reproducir todo</span>
             </button>
           ) : null}
         </div>
       </div>
-      <TrackRows tracks={tracks} onRemove={(track) => toggleLike(track)} />
+      <TrackRows tracks={tracks} empty="Todavía no has escuchado nada aquí." />
     </div>
   );
 }
 
-export function AlbumsView() {
-  return (
-    <div className="empty-block">
-      <span className="tile-mark" aria-hidden="true">
-        <Disc3 />
-      </span>
-      <h2>Álbumes</h2>
-      <p className="note">Aún no hay álbumes guardados. Las listas que importes desde Spotify aparecen en Playlists.</p>
-    </div>
-  );
-}
-
-export function PlaylistsView() {
-  const playlists = usePrefs((state) => state.userPlaylists);
+export function PlaylistsGrid() {
+  const userPlaylists = usePrefs((state) => state.userPlaylists);
   const known = usePrefs((state) => state.known);
-  const setFocus = usePlayer((state) => state.setLibraryFocus);
   const setView = usePlayer((state) => state.setView);
 
   return (
     <div>
       <div className="library-head">
         <div>
-          <h2>Playlists</h2>
-          <p>Las que crees tú.</p>
+          <h2>Tus listas</h2>
+          <p className="note">Crea listas o importa desde Spotify, YouTube, SoundCloud y más</p>
         </div>
         <NewPlaylistButton className="plus-btn solid-plus" />
       </div>
-      {playlists.length === 0 ? <p className="note">Pulsa + para crear una o importar un enlace de Spotify.</p> : null}
+      {userPlaylists.length === 0 ? (
+        <p className="note">Aún no has creado ninguna lista.</p>
+      ) : (
+        <div className="tile-grid">
+          {userPlaylists.map((playlist) => {
+            const first = tracksFrom(playlist.trackIds, known)[0];
+            return (
+              <button
+                key={playlist.id}
+                type="button"
+                className="tile glass"
+                onClick={() => setView("playlist", { libraryFocus: playlist.id })}
+              >
+                {first ? (
+                  <img className="tile-cover" src={artwork(first)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+                ) : (
+                  <span className="tile-mark">{playlist.name[0]?.toUpperCase() ?? "L"}</span>
+                )}
+                <span>
+                  <strong>{playlist.name}</strong>
+                  <p>{playlist.trackIds.length} canciones</p>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AlbumsView() {
+  const known = usePrefs((state) => state.known);
+  const setView = usePlayer((state) => state.setView);
+  return (
+    <div>
+      <div className="library-head">
+        <h2>Ambientes</h2>
+      </div>
       <div className="tile-grid">
-        {playlists.map((playlist) => {
-          const coverId = playlist.trackIds[0];
-          const cover = coverId ? known[coverId] ?? coverId : null;
+        {PLAYLISTS.map((playlist) => {
+          const first = tracksFrom(playlist.trackIds, known)[0];
           return (
             <button
               key={playlist.id}
               type="button"
               className="tile glass"
-              onClick={() => {
-                setFocus(playlist.id);
-                setView("playlist");
-              }}
+              onClick={() => setView("playlist", { libraryFocus: playlist.id })}
             >
-              {cover ? (
-                <img className="tile-cover" src={artwork(cover)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+              {first ? (
+                <img className="tile-cover" src={artwork(first)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
               ) : (
-                <span className="tile-mark">{playlist.name.slice(0, 1)}</span>
+                <span className="tile-mark">{playlist.name[0]}</span>
               )}
               <span>
                 <strong>{playlist.name}</strong>
-                <p>{playlist.trackIds.length} canciones</p>
+                <p>{playlist.description}</p>
               </span>
             </button>
           );
@@ -156,205 +626,337 @@ export function PlaylistsView() {
 
 export function PlaylistDetail() {
   const focus = usePlayer((state) => state.libraryFocus);
-  const setView = usePlayer((state) => state.setView);
-  const playlists = usePrefs((state) => state.userPlaylists);
+  const goBack = usePlayer((state) => state.goBack);
+  const userPlaylists = usePrefs((state) => state.userPlaylists);
   const known = usePrefs((state) => state.known);
-  const deletePlaylist = usePrefs((state) => state.deletePlaylist);
-  const removeTrack = usePrefs((state) => state.removeTrack);
   const addTrack = usePrefs((state) => state.addTrack);
-  const owned = playlists.find((playlist) => playlist.id === focus) ?? null;
-  const tracks = tracksFrom(owned?.trackIds ?? [], known);
+  const removeTrack = usePrefs((state) => state.removeTrack);
+  const renamePlaylist = usePrefs((state) => state.renamePlaylist);
+  const deletePlaylist = usePrefs((state) => state.deletePlaylist);
+  const togglePinPlaylist = usePrefs((state) => state.togglePinPlaylist);
+  const pinnedIds = usePrefs((state) => state.pinnedPlaylistIds);
+  const remember = usePrefs((state) => state.remember);
+
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Track[]>([]);
-  const [status, setStatus] = useState<"idle" | "loading" | "done">("idle");
+  const [searching, setSearching] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [nextName, setNextName] = useState("");
 
-  useEffect(() => {
-    const q = query.trim();
-    if (!owned || q.length < 2) {
-      setResults([]);
-      setStatus("idle");
-      return;
-    }
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      setStatus("loading");
-      searchTracksApi(q, controller.signal)
-        .then((response) => {
-          if (controller.signal.aborted) return;
-          setResults(response.results);
-          setStatus("done");
-        })
-        .catch(() => {
-          if (controller.signal.aborted) return;
-          setResults(searchCatalog(q));
-          setStatus("done");
-        });
-    }, 360);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [owned, query]);
+  const user = userPlaylists.find((item) => item.id === focus);
+  const preset = PLAYLISTS.find((item) => item.id === focus);
+  const list = user ?? preset;
 
-  if (!owned) {
+  if (!list) {
     return (
-      <div>
-        <button type="button" className="back-btn" onClick={() => setView("playlists")}>
-          <ArrowLeft />
-          Playlists
+      <div className="panel p-6">
+        <p className="note !mt-0">No se encontró esa lista.</p>
+        <button type="button" className="solid-btn mt-3" onClick={goBack}>
+          Volver
         </button>
-        <p className="note">Esa playlist ya no está.</p>
       </div>
     );
   }
 
+  const tracks = tracksFrom(list.trackIds, known);
+  const isPinned = Boolean(user && pinnedIds.includes(user.id));
+
   return (
     <div>
-      <button type="button" className="back-btn" onClick={() => setView("playlists")}>
-        <ArrowLeft />
-        Playlists
+      <button type="button" className="back-btn" onClick={goBack}>
+        <ArrowLeft className="w-4 h-4" />
+        <span>Volver</span>
       </button>
+
       <div className="library-head">
         <div>
-          <h2>{owned.name}</h2>
-          <p>{tracks.length} canciones</p>
+          <p className="kicker">{user ? "Tu lista" : "Selección"}</p>
+          {editing && user ? (
+            <form
+              className="flex items-center gap-2 mt-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                renamePlaylist(user.id, nextName);
+                setEditing(false);
+              }}
+            >
+              <input
+                className="glass rounded-lg px-3 py-1.5 text-base font-semibold"
+                value={nextName}
+                onChange={(e) => setNextName(e.target.value)}
+                maxLength={60}
+                autoFocus
+              />
+              <button type="submit" className="solid-btn !min-h-9 text-xs">
+                Guardar
+              </button>
+            </form>
+          ) : (
+            <h2 className="flex items-center gap-2">
+              <span>{list.name}</span>
+              {user ? (
+                <button
+                  type="button"
+                  className="icon-btn !w-8 !h-8"
+                  aria-label="Renombrar lista"
+                  onClick={() => {
+                    setNextName(user.name);
+                    setEditing(true);
+                  }}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
+            </h2>
+          )}
+          {preset ? <p className="note">{preset.description}</p> : null}
         </div>
-        <div className="row-actions">
-          <OfflinePlaylistButton tracks={tracks} />
+        <div className="row-actions flex-wrap">
           {tracks[0] ? (
-            <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0] as Track, tracks)}>
-              Reproducir
+            <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0]!, tracks)}>
+              <Play />
+              <span>Reproducir todo</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            className="danger"
-            aria-label="Eliminar playlist"
-            onClick={() => {
-              deletePlaylist(owned.id);
-              setView("playlists");
-            }}
-          >
-            <Trash2 />
-          </button>
+          <OfflinePlaylistButton tracks={tracks} />
+          {user ? (
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={isPinned ? "Desfijar" : "Fijar en barra"}
+                aria-pressed={isPinned}
+                onClick={() => togglePinPlaylist(user.id)}
+              >
+                <Pin />
+              </button>
+              <button
+                type="button"
+                className="danger"
+                aria-label={`Borrar ${list.name}`}
+                onClick={() => {
+                  deletePlaylist(user.id);
+                  goBack();
+                }}
+              >
+                <Trash2 />
+              </button>
+            </>
+          ) : null}
         </div>
       </div>
-      <label className="search-field glass add-search">
-        <input
-          value={query}
-          placeholder="Añadir canciones"
-          aria-label="Buscar canciones para añadir"
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </label>
-      {status === "loading" ? <p className="note">Buscando…</p> : null}
-      {results.length > 0 ? (
-        <ul className="result-list">
-          {results.map((track) => {
-            const saved = owned.trackIds.includes(track.id);
-            return (
-              <li key={track.id}>
-                <div className="track-line glass">
-                  <button type="button" className="result-row bare" onClick={() => void playTrack(track, results)}>
-                    <img src={artwork(track)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
-                    <span>
-                      <span className="result-title clamp-2">{track.title}</span>
-                      <span className="result-artist">{track.artist}</span>
-                    </span>
-                  </button>
+
+      {user ? (
+        <div className="add-search">
+          <form
+            className="search-field glass"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (query.trim().length < 2) return;
+              setSearching(true);
+              void searchTracksApi(query)
+                .then((res) => {
+                  remember(res.results);
+                  setResults(res.results.slice(0, 6));
+                })
+                .finally(() => setSearching(false));
+            }}
+          >
+            <Search />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Añadir canciones a esta lista…"
+              aria-label="Buscar canciones para añadir"
+            />
+            <button type="submit" className="text-btn !min-h-8 text-xs">
+              {searching ? "…" : "Buscar"}
+            </button>
+          </form>
+          {results.length ? (
+            <ul className="result-list">
+              {results.map((item) => (
+                <li key={item.id}>
                   <button
                     type="button"
-                    className="text-btn"
-                    disabled={saved}
-                    onClick={() => addTrack(owned.id, track)}
+                    className="result-row glass"
+                    onClick={() => {
+                      addTrack(user.id, item);
+                      setResults([]);
+                      setQuery("");
+                    }}
                   >
-                    {saved ? "Añadida" : "Añadir"}
+                    <img src={artwork(item)} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+                    <span>
+                      <span className="result-title">{item.title}</span>
+                      <span className="result-artist">{item.artist}</span>
+                    </span>
+                    <Plus />
                   </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
-      <TrackRows tracks={tracks} onRemove={(track) => removeTrack(owned.id, track.id)} />
+
+      <TrackRows
+        tracks={tracks}
+        empty="Esta lista aún no tiene canciones."
+        onRemove={user ? (trackId) => removeTrack(user.id, trackId) : undefined}
+      />
     </div>
   );
 }
 
-export function LibraryView() {
-  const liked = usePrefs((state) => state.liked.length);
-  const recents = usePrefs((state) => state.recents.length);
-  const playlists = usePrefs((state) => state.userPlaylists.length);
-  const offlineTrackIds = usePrefs((state) => state.offlineTrackIds);
-  const localTrackIds = usePrefs((state) => state.localTrackIds);
-  const addLocalTracks = usePrefs((state) => state.addLocalTracks);
-  const setView = usePlayer((state) => state.setView);
-  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+export function ArtistView() {
+  const artistName = usePlayer((state) => state.selectedArtist) ?? "";
+  const goBack = usePlayer((state) => state.goBack);
+  const remember = usePrefs((state) => state.remember);
+  const followedArtists = usePrefs((state) => state.followedArtists);
+  const toggleFollowArtist = usePrefs((state) => state.toggleFollowArtist);
+  const known = usePrefs((state) => state.known);
 
-  const offlineCount = collectOfflineTrackIds(offlineTrackIds, localTrackIds).length;
+  const [tracks, setTracks] = useState<Track[]>(() =>
+    Object.values(known).filter((t) => t.artist.toLowerCase().includes(artistName.toLowerCase())).slice(0, 12),
+  );
+  const [loading, setLoading] = useState(true);
+  const isFollowed = followedArtists.includes(artistName);
 
-  const cards = [
-    { id: "likes" as const, label: "Me gusta", detail: `${liked} canciones`, icon: Heart },
-    { id: "history" as const, label: "Historial", detail: `${recents} recientes`, icon: History },
-    { id: "playlists" as const, label: "Playlists", detail: `${playlists} listas`, icon: ListMusic },
-    { id: "offline" as const, label: "Offline", detail: `${offlineCount} guardadas`, icon: Download },
-  ];
+  useMemo(() => {
+    if (!artistName) return;
+    setLoading(true);
+    void searchTracksApi(artistName)
+      .then((res) => {
+        remember(res.results);
+        setTracks(res.results);
+      })
+      .finally(() => setLoading(false));
+  }, [artistName, remember]);
+
+  const heroArt = tracks[0] ? artwork(tracks[0]) : undefined;
 
   return (
     <div>
-      <div className="library-head">
-        <div>
-          <h2>Biblioteca</h2>
-          <p className="note">Todo lo que guardas se queda en este dispositivo.</p>
-        </div>
-        <label className="solid-btn file-btn-inline">
-          <Upload />
-          <span>Subir MP3 / Audio</span>
-          <input
-            className="sr-file"
-            type="file"
-            accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac"
-            multiple
-            onChange={(event) => {
-              const files = event.target.files;
-              if (!files || !files.length) return;
-              void saveLocalAudioFiles(files)
-                .then((saved) => {
-                  event.target.value = "";
-                  if (!saved.length) {
-                    setUploadStatus("No se encontraron archivos de audio compatibles.");
-                    return;
-                  }
-                  addLocalTracks(saved);
-                  setUploadStatus(`${saved.length} pista(s) guardada(s) en tu lista Offline.`);
-                })
-                .catch(() => setUploadStatus("Error al guardar el archivo de audio."));
-            }}
-          />
-        </label>
-      </div>
-      {uploadStatus ? (
-        <p className="note">
-          {uploadStatus}{" "}
-          <button type="button" className="text-btn" onClick={() => setView("offline")}>
-            Abrir Offline
-          </button>
-        </p>
-      ) : null}
+      <button type="button" className="back-btn" onClick={goBack}>
+        <ArrowLeft className="w-4 h-4" />
+        <span>Volver</span>
+      </button>
 
-      <div className="tile-grid">
-        {cards.map((card) => (
-          <button key={card.id} type="button" className="tile glass" onClick={() => setView(card.id)}>
-            <span className="tile-mark" aria-hidden="true">
-              <card.icon />
-            </span>
-            <span>
-              <strong>{card.label}</strong>
-              <p>{card.detail}</p>
-            </span>
+      <div className="panel p-6 mb-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          {heroArt ? (
+            <img className="w-20 h-20 rounded-full object-cover shrink-0" src={heroArt} alt="" referrerPolicy="no-referrer" onError={onArtworkError} />
+          ) : (
+            <div className="w-20 h-20 rounded-full grid place-items-center bg-[color-mix(in_oklab,var(--color-fg)_10%,transparent)]">
+              <User className="w-8 h-8" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <p className="kicker">Artista</p>
+            <h2 className="text-2xl font-bold truncate">{artistName}</h2>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {tracks[0] ? (
+            <button type="button" className="solid-btn" onClick={() => void playTrack(tracks[0]!, tracks)}>
+              <Play />
+              <span>Reproducir todo</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="ghost-btn glass"
+            onClick={() => toggleFollowArtist(artistName)}
+          >
+            {isFollowed ? <BookmarkCheck className="w-4 h-4 text-[var(--color-accent)]" /> : <Heart className="w-4 h-4" />}
+            <span>{isFollowed ? "Siguiendo" : "Seguir"}</span>
           </button>
-        ))}
+        </div>
       </div>
+
+      {loading && tracks.length === 0 ? (
+        <p className="note">Cargando canciones de {artistName}...</p>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          {tracks.map((track) => (
+            <TrackCard key={track.id} track={track} queue={tracks} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AlbumView() {
+  const album = usePlayer((state) => state.selectedAlbum);
+  const goBack = usePlayer((state) => state.goBack);
+  const savedAlbumIds = usePrefs((state) => state.savedAlbumIds);
+  const toggleSavedAlbum = usePrefs((state) => state.toggleSavedAlbum);
+  const remember = usePrefs((state) => state.remember);
+
+  if (!album) {
+    return (
+      <div className="panel p-6">
+        <p className="note !mt-0">Selecciona un álbum primero.</p>
+        <button type="button" className="solid-btn mt-3" onClick={goBack}>
+          Volver
+        </button>
+      </div>
+    );
+  }
+
+  const albumKey = `${album.title}::${album.artist}`;
+  const isSaved = savedAlbumIds.includes(albumKey);
+
+  return (
+    <div>
+      <button type="button" className="back-btn" onClick={goBack}>
+        <ArrowLeft className="w-4 h-4" />
+        <span>Volver</span>
+      </button>
+
+      <div className="library-head mb-4">
+        <div className="flex items-center gap-4 min-w-0">
+          {album.tracks[0] ? (
+            <img
+              className="w-24 h-24 rounded-2xl object-cover shrink-0"
+              src={artwork(album.tracks[0])}
+              alt=""
+              referrerPolicy="no-referrer"
+              onError={onArtworkError}
+            />
+          ) : null}
+          <div className="min-w-0">
+            <p className="kicker">Álbum</p>
+            <h2 className="text-2xl font-bold truncate">{album.title}</h2>
+            <p className="text-sm text-[var(--color-muted)]">{album.artist}</p>
+          </div>
+        </div>
+        <div className="row-actions flex-wrap">
+          {album.tracks[0] ? (
+            <button type="button" className="solid-btn" onClick={() => void playTrack(album.tracks[0]!, album.tracks)}>
+              <Play />
+              <span>Reproducir</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="ghost-btn glass"
+            onClick={() => {
+              remember(album.tracks);
+              toggleSavedAlbum(albumKey);
+            }}
+          >
+            <BookmarkCheck className={`w-4 h-4 ${isSaved ? "text-[var(--color-accent)]" : ""}`} />
+            <span>{isSaved ? "Guardado" : "Guardar álbum"}</span>
+          </button>
+          <OfflinePlaylistButton tracks={album.tracks} />
+        </div>
+      </div>
+
+      <TrackRows tracks={album.tracks} empty="Sin pistas en este álbum." />
     </div>
   );
 }

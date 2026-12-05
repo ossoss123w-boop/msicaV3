@@ -197,7 +197,7 @@ function parseFilename(filename: string): { title: string; artist: string } {
   };
 }
 
-export async function saveLocalAudioFiles(fileList: FileList): Promise<Track[]> {
+export async function saveLocalAudioFiles(fileList: FileList | File[]): Promise<Track[]> {
   const saved: Track[] = [];
   for (const file of Array.from(fileList)) {
     if (!file.type.startsWith("audio/") && !/\.(mp3|m4a|wav|ogg|flac|aac|opus|webm)$/i.test(file.name)) {

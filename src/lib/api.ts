@@ -1,7 +1,18 @@
 import { buildApiUrl, resolveApiBase } from "./api-url";
 import { searchCatalog, TRACKS } from "./catalog";
 import { isStrictClientTrackMatch } from "./playback-logic";
-import type { SearchResponse, Track } from "./types";
+import type {
+  ExploreData,
+  JamQueueOrder,
+  JamRoom,
+  LyricsPayload,
+  SearchResponse,
+  SponsorSegment,
+  Track,
+  TransferPlatform,
+  TransferRowResult,
+  TransferSourceItem,
+} from "./types";
 
 const CORS_PIPED = ["https://api.piped.private.coffee"];
 const YT_ID_RE = /^[A-Za-z0-9_-]{10,12}$/;
@@ -530,3 +541,229 @@ export async function importSpotifyPlaylistApi(
   }
   return finalResult;
 }
+
+export async function extractTransferApi(
+  input: string,
+  fileName?: string,
+): Promise<{ platform: TransferPlatform; name: string; items: TransferSourceItem[] }> {
+  const res = await fetch(apiUrl("/api/transfer/extract"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ input, ...(fileName ? { fileName } : {}) }),
+  });
+  const ct = res.headers.get("content-type") ?? "";
+  if (ct.includes("json")) {
+    const data = (await res.json()) as {
+      platform?: TransferPlatform;
+      name?: string;
+      items?: TransferSourceItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.name || !Array.isArray(data.items)) {
+      throw new Error(data.error ?? "No se pudo leer esa lista.");
+    }
+    return {
+      platform: data.platform ?? "text",
+      name: data.name,
+      items: data.items,
+    };
+  }
+  throw new Error("No se pudo leer la lista desde el servidor.");
+}
+
+export async function matchTransferBatchApi(
+  items: TransferSourceItem[],
+  offset = 0,
+): Promise<TransferRowResult[]> {
+  try {
+    const res = await fetch(apiUrl("/api/transfer/match"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items, offset }),
+    });
+    if (res.ok && (res.headers.get("content-type") ?? "").includes("json")) {
+      const data = (await res.json()) as { rows?: TransferRowResult[] };
+      if (Array.isArray(data.rows)) return data.rows;
+    }
+  } catch {
+    /* client fallback below */
+  }
+  const rows: TransferRowResult[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    const fallback = await clientDirectSearchFallback(`${item.title} ${item.artist}`);
+    const strict = fallback.results.find((cand) =>
+      isStrictClientTrackMatch({ id: "", title: item.title, artist: item.artist, duration: item.durationSec ?? 0 }, cand),
+    );
+    const hit = strict ?? fallback.results[0] ?? null;
+    rows.push({
+      index: offset + i,
+      item,
+      status: !hit ? "unmatched" : strict ? "matched" : "review",
+      match: hit,
+      candidates: fallback.results.slice(0, 6),
+      confidence: strict ? 0.85 : hit ? 0.42 : 0,
+    });
+  }
+  return rows;
+}
+
+export async function findTrackCandidatesApi(
+  title: string,
+  artist: string,
+  durationSec?: number,
+): Promise<Track[]> {
+  try {
+    const params = new URLSearchParams({ title, artist });
+    if (durationSec && durationSec > 0) params.set("duration", String(Math.round(durationSec)));
+    const res = await fetch(apiUrl(`/api/transfer/candidates?${params.toString()}`));
+    if (res.ok && (res.headers.get("content-type") ?? "").includes("json")) {
+      const data = (await res.json()) as { candidates?: Track[] };
+      if (Array.isArray(data.candidates) && data.candidates.length > 0) return data.candidates;
+    }
+  } catch {
+    /* fallback below */
+  }
+  const fallback = await searchTracksApi(`${title} ${artist}`.trim());
+  return fallback.results.slice(0, 8);
+}
+
+export async function fetchLyricsApi(
+  title: string,
+  artist: string,
+  durationSec?: number,
+  signal?: AbortSignal,
+): Promise<LyricsPayload> {
+  const params = new URLSearchParams({ title, artist });
+  if (durationSec && durationSec > 0) params.set("duration", String(Math.round(durationSec)));
+  try {
+    const res = await fetch(apiUrl(`/api/lyrics?${params.toString()}`), { signal });
+    if (res.ok && (res.headers.get("content-type") ?? "").includes("json")) {
+      return (await res.json()) as LyricsPayload;
+    }
+  } catch {
+    if (signal?.aborted) return { source: "none", synced: [], plain: null, title, artist };
+  }
+  // Direct CORS fallback to LRCLIB
+  try {
+    const lrcRes = await fetch(
+      `https://lrclib.net/api/search?q=${encodeURIComponent(`${title} ${artist}`.trim())}`,
+      { signal },
+    );
+    if (lrcRes.ok) {
+      const list = (await lrcRes.json()) as Array<{ syncedLyrics?: string | null; plainLyrics?: string | null }>;
+      const row = list.find((r) => Boolean(r.syncedLyrics)) ?? list[0];
+      if (row) {
+        const synced: Array<{ timeMs: number; text: string }> = [];
+        if (row.syncedLyrics) {
+          for (const line of row.syncedLyrics.split(/\r?\n/)) {
+            const tags = Array.from(line.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g));
+            const text = line.replace(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g, "").trim();
+            if (!text || !tags.length) continue;
+            for (const m of tags) {
+              const frac = m[3] ?? "0";
+              const ms = Number(m[1]) * 60_000 + Number(m[2]) * 1000 + (frac.length === 3 ? Number(frac) : frac.length === 2 ? Number(frac) * 10 : Number(frac) * 100);
+              synced.push({ timeMs: ms, text });
+            }
+          }
+          synced.sort((a, b) => a.timeMs - b.timeMs);
+        }
+        return { source: "lrclib", synced, plain: row.plainLyrics ?? null, title, artist };
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { source: "none", synced: [], plain: null, title, artist };
+}
+
+export async function fetchExploreApi(signal?: AbortSignal): Promise<ExploreData> {
+  try {
+    const res = await fetch(apiUrl("/api/explore"), { signal });
+    if (res.ok && (res.headers.get("content-type") ?? "").includes("json")) {
+      return (await res.json()) as ExploreData;
+    }
+  } catch {
+    /* fallback below */
+  }
+  return {
+    newReleases: TRACKS.slice(0, 12),
+    topSpain: TRACKS.slice(32, 42),
+    topGlobal: TRACKS.slice(12, 24),
+  };
+}
+
+export async function fetchSponsorBlockApi(videoId: string): Promise<SponsorSegment[]> {
+  if (!YT_ID_RE.test(videoId)) return [];
+  try {
+    const res = await fetch(apiUrl(`/api/segments?v=${encodeURIComponent(videoId)}`));
+    if (res.ok && (res.headers.get("content-type") ?? "").includes("json")) {
+      const body = (await res.json()) as { segments?: SponsorSegment[] };
+      return Array.isArray(body.segments) ? body.segments : [];
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+export async function createJamRoomApi(payload: {
+  hostName: string;
+  queueOrder: JamQueueOrder;
+  allowGuestAdd: boolean;
+  allowGuestControl: boolean;
+  currentTrack: Track | null;
+  queue: Track[];
+  playing: boolean;
+  positionSec: number;
+}): Promise<JamRoom> {
+  const res = await fetch(apiUrl("/api/jam/create"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error("No se pudo crear la sala Jam.");
+  const data = (await res.json()) as { room: JamRoom };
+  return data.room;
+}
+
+export async function getJamRoomApi(code: string): Promise<JamRoom | null> {
+  try {
+    const res = await fetch(apiUrl(`/api/jam/${encodeURIComponent(code.toUpperCase())}`));
+    if (!res.ok) return null;
+    const data = (await res.json()) as { room?: JamRoom };
+    return data.room ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function joinJamRoomApi(code: string, name: string): Promise<JamRoom> {
+  const res = await fetch(apiUrl(`/api/jam/${encodeURIComponent(code.toUpperCase())}/join`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) throw new Error("Sala no encontrada o cerrada.");
+  const data = (await res.json()) as { room: JamRoom };
+  return data.room;
+}
+
+export async function syncJamRoomApi(
+  code: string,
+  patch: Partial<Pick<JamRoom, "currentTrack" | "queue" | "playing" | "positionSec" | "queueOrder" | "allowGuestAdd" | "allowGuestControl">>,
+): Promise<JamRoom | null> {
+  try {
+    const res = await fetch(apiUrl(`/api/jam/${encodeURIComponent(code.toUpperCase())}/sync`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { room?: JamRoom };
+    return data.room ?? null;
+  } catch {
+    return null;
+  }
+}
+

@@ -14,11 +14,12 @@ function getInitialSplashPhase(): SplashPhase {
   const prefersReducedMotion =
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const motionEnabled = usePrefs.getState().motion;
+  const prefs = usePrefs.getState();
+  if (!prefs.splashOnOpen) return "done";
   const show = shouldShowSplashIntro({
     search: window.location?.search ?? "",
     prefersReducedMotion,
-    motionEnabled,
+    motionEnabled: prefs.motion,
   });
   return show ? "active" : "done";
 }

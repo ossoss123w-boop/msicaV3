@@ -1,10 +1,20 @@
 import { searchCatalog } from "../src/lib/catalog.ts";
 import { parseSpotifyUrl, type SpotifyTrackInput } from "./music-parsers.ts";
 import {
+  createJamRoom,
   extractAllSpotifyTracks,
+  extractTransferSource,
   fetchDiscoverTracks,
+  fetchExploreCatalog,
+  fetchSponsorBlockSegments,
+  fetchSyncedLyrics,
+  getJamRoom,
+  joinJamRoom,
   mapSpotifyTracks,
+  matchTransferBatchDetailed,
   runSearch,
+  searchCandidatesForItem,
+  syncJamRoom,
 } from "./music-service.ts";
 import {
   proxyYouTubeAudioResponse,
@@ -224,6 +234,129 @@ async function handleApiRequest(request: Request): Promise<Response> {
         400,
       );
     }
+  }
+
+  if (path === "/api/transfer/extract" && (request.method === "GET" || request.method === "POST")) {
+    try {
+      const body =
+        request.method === "POST"
+          ? ((await request.json().catch(() => ({}))) as { input?: unknown; url?: unknown; fileName?: unknown })
+          : {};
+      const rawInput =
+        typeof body.input === "string"
+          ? body.input
+          : typeof body.url === "string"
+            ? body.url
+            : (url.searchParams.get("url") ?? "");
+      const fileName = typeof body.fileName === "string" ? body.fileName.trim().slice(0, 80) : undefined;
+      if (!rawInput.trim()) {
+        return jsonResponse({ error: "Pega un enlace de playlist o lista de canciones." }, 400);
+      }
+      const extracted = await extractTransferSource(rawInput, fileName);
+      return jsonResponse({
+        platform: extracted.platform,
+        name: extracted.name,
+        items: extracted.items,
+        total: extracted.items.length,
+      });
+    } catch (error) {
+      return jsonResponse({ error: error instanceof Error ? error.message : "No se pudo leer esa lista." }, 400);
+    }
+  }
+
+  if (path === "/api/transfer/match" && request.method === "POST") {
+    try {
+      const body = (await request.json().catch(() => ({}))) as { items?: unknown; offset?: unknown };
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      const offset = typeof body.offset === "number" && Number.isFinite(body.offset) ? Math.max(0, Math.round(body.offset)) : 0;
+      const items: SpotifyTrackInput[] = rawItems
+        .slice(0, 15)
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => {
+          const rawDur = typeof item.durationSec === "number" ? item.durationSec : Number(item.durationSec);
+          const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : undefined;
+          return {
+            title: typeof item.title === "string" ? item.title.trim().slice(0, 180) : "",
+            artist: typeof item.artist === "string" ? item.artist.trim().slice(0, 180) : "",
+            ...(durationSec ? { durationSec } : {}),
+          };
+        })
+        .filter((item) => item.title.length > 0);
+      const rows = await matchTransferBatchDetailed(items, offset);
+      return jsonResponse({ rows });
+    } catch (error) {
+      return jsonResponse({ error: error instanceof Error ? error.message : "No se pudieron comparar las canciones." }, 400);
+    }
+  }
+
+  if (path === "/api/transfer/candidates" && request.method === "GET") {
+    const title = (url.searchParams.get("title") ?? "").trim().slice(0, 180);
+    const artist = (url.searchParams.get("artist") ?? "").trim().slice(0, 180);
+    const rawDur = Number(url.searchParams.get("duration") ?? 0);
+    const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : undefined;
+    if (!title) return jsonResponse({ candidates: [] });
+    try {
+      const result = await searchCandidatesForItem({ title, artist, ...(durationSec ? { durationSec } : {}) });
+      return jsonResponse(result);
+    } catch {
+      return jsonResponse({ match: null, candidates: [], strict: false, confidence: 0 });
+    }
+  }
+
+  if (path === "/api/lyrics" && request.method === "GET") {
+    const title = (url.searchParams.get("title") ?? "").trim().slice(0, 180);
+    const artist = (url.searchParams.get("artist") ?? "").trim().slice(0, 180);
+    const rawDur = Number(url.searchParams.get("duration") ?? 0);
+    const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : undefined;
+    if (!title) return jsonResponse({ source: "none", synced: [], plain: null, title: "", artist: "" });
+    const payload = await fetchSyncedLyrics(title, artist, durationSec);
+    return jsonResponse(payload);
+  }
+
+  if (path === "/api/explore" && request.method === "GET") {
+    const data = await fetchExploreCatalog();
+    return jsonResponse(data);
+  }
+
+  if (path === "/api/segments" && request.method === "GET") {
+    const v = (url.searchParams.get("v") ?? "").trim().slice(0, 24);
+    const segments = await fetchSponsorBlockSegments(v);
+    return jsonResponse({ segments });
+  }
+
+  if (path === "/api/jam/create" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const room = createJamRoom({
+      hostName: typeof body.hostName === "string" ? body.hostName : undefined,
+      queueOrder: body.queueOrder === "round_robin" ? "round_robin" : "fifo",
+      allowGuestAdd: body.allowGuestAdd !== false,
+      allowGuestControl: body.allowGuestControl === true,
+      currentTrack: (body.currentTrack as never) ?? null,
+      queue: Array.isArray(body.queue) ? (body.queue as never) : [],
+      playing: Boolean(body.playing),
+      positionSec: typeof body.positionSec === "number" ? body.positionSec : 0,
+    });
+    return jsonResponse({ room });
+  }
+
+  const jamJoinMatch = path.match(/^\/api\/jam\/([A-Za-z0-9]{4,10})\/join$/);
+  if (jamJoinMatch?.[1] && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const room = joinJamRoom(jamJoinMatch[1], typeof body.name === "string" ? body.name : "Invitado");
+    return room ? jsonResponse({ room }) : jsonResponse({ error: "Sala Jam no encontrada." }, 404);
+  }
+
+  const jamSyncMatch = path.match(/^\/api\/jam\/([A-Za-z0-9]{4,10})\/sync$/);
+  if (jamSyncMatch?.[1] && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const room = syncJamRoom(jamSyncMatch[1], body as never);
+    return room ? jsonResponse({ room }) : jsonResponse({ error: "Sala Jam no encontrada." }, 404);
+  }
+
+  const jamGetMatch = path.match(/^\/api\/jam\/([A-Za-z0-9]{4,10})$/);
+  if (jamGetMatch?.[1] && request.method === "GET") {
+    const room = getJamRoom(jamGetMatch[1]);
+    return room ? jsonResponse({ room }) : jsonResponse({ error: "Sala Jam no encontrada." }, 404);
   }
 
   return jsonResponse({ error: "Ruta de API no encontrada." }, 404);

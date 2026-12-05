@@ -1,15 +1,32 @@
 import { searchCatalog, TRACKS } from "../src/lib/catalog.ts";
-import type { SearchResponse, Track } from "../src/lib/types.ts";
+import type {
+  ExploreData,
+  JamQueueOrder,
+  JamRoom,
+  LyricsPayload,
+  SearchResponse,
+  SponsorSegment,
+  Track,
+  TransferPlatform,
+  TransferRowResult,
+} from "../src/lib/types.ts";
 import {
+  detectTransferInput,
   isStrictTrackMatch,
   isUnwantedVariant,
+  parseAppleMusicHtml,
+  parseLrcTimestampLines,
+  parseM3uOrTextTracklist,
+  parseSoundCloudPlaylistHtml,
   parseSpotifyEmbed,
   parseSpotifyPathfinderPage,
   parseSpotifyUrl,
   parseYouTubeHtmlSearch,
   parseYouTubeMusicSearch,
+  parseYouTubePlaylistHtml,
   pickBestMatch,
   rankSearchResults,
+  scoreTrackCandidate,
   splitCredit,
   stripFeatTag,
   takeUniqueTracks,
@@ -489,3 +506,410 @@ export async function mapSpotifyTracks(
   }
   return found;
 }
+
+export async function extractTransferSource(
+  rawInput: string,
+  fallbackName?: string,
+): Promise<{ platform: TransferPlatform; name: string; items: SpotifyTrackInput[] }> {
+  const detected = detectTransferInput(rawInput);
+
+  if (detected.platform === "spotify") {
+    const spot = await extractAllSpotifyTracks(detected.url);
+    return { platform: "spotify", name: spot.name, items: spot.items };
+  }
+
+  if (detected.platform === "youtube") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8500);
+    try {
+      const res = await fetch(`https://www.youtube.com/playlist?list=${encodeURIComponent(detected.listId)}`, {
+        signal: controller.signal,
+        headers: {
+          "user-agent": BROWSER_UA,
+          "accept-language": "es-ES,es;q=0.9,en;q=0.8",
+          cookie: YT_CONSENT_COOKIE,
+        },
+      });
+      if (!res.ok) throw new Error("No se pudo leer esa playlist de YouTube.");
+      const html = await res.text();
+      const parsed = parseYouTubePlaylistHtml(html);
+      if (!parsed.items.length) throw new Error("Esa playlist de YouTube no tiene canciones públicas visibles.");
+      return { platform: "youtube", name: parsed.name, items: parsed.items };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (detected.platform === "deezer") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const apiEndpoint = `https://api.deezer.com/${detected.kind}/${encodeURIComponent(detected.id)}`;
+      const data = (await readJson(apiEndpoint, controller.signal)) as {
+        title?: string;
+        name?: string;
+        artist?: { name?: string };
+        duration?: number;
+        tracks?: {
+          data?: Array<{ title?: string; artist?: { name?: string }; duration?: number }>;
+        };
+      };
+      if (detected.kind === "track" && data.title) {
+        return {
+          platform: "deezer",
+          name: data.title.slice(0, 60),
+          items: [
+            {
+              title: data.title.trim(),
+              artist: data.artist?.name?.trim() ?? "",
+              ...(data.duration ? { durationSec: Math.round(data.duration) } : {}),
+            },
+          ],
+        };
+      }
+      const list = Array.isArray(data.tracks?.data) ? data.tracks.data : [];
+      const items: SpotifyTrackInput[] = list
+        .filter((t) => typeof t?.title === "string" && t.title.trim().length > 0)
+        .map((t) => ({
+          title: t.title!.trim(),
+          artist: t.artist?.name?.trim() ?? "",
+          ...(typeof t.duration === "number" && t.duration > 0 ? { durationSec: Math.round(t.duration) } : {}),
+        }));
+      if (!items.length) throw new Error("Esa playlist o álbum de Deezer no tiene canciones visibles.");
+      return {
+        platform: "deezer",
+        name: (data.title || data.name || "Deezer").trim().slice(0, 60),
+        items: items.slice(0, 500),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (detected.platform === "apple_music") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8500);
+    try {
+      const res = await fetch(detected.url, {
+        signal: controller.signal,
+        headers: {
+          "user-agent": BROWSER_UA,
+          "accept-language": "es-ES,es;q=0.9,en;q=0.8",
+        },
+      });
+      if (!res.ok) throw new Error("Apple Music no respondió.");
+      const html = await res.text();
+      const parsed = parseAppleMusicHtml(html);
+      if (!parsed.items.length) throw new Error("No se pudieron extraer canciones de ese enlace de Apple Music.");
+      return { platform: "apple_music", name: parsed.name, items: parsed.items };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (detected.platform === "soundcloud") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8500);
+    try {
+      const res = await fetch(detected.url, {
+        signal: controller.signal,
+        headers: { "user-agent": BROWSER_UA },
+      });
+      if (!res.ok) throw new Error("SoundCloud no devolvió esa lista.");
+      const html = await res.text();
+      const parsed = parseSoundCloudPlaylistHtml(html);
+      if (!parsed.items.length) throw new Error("No se encontraron canciones públicas en esa lista de SoundCloud.");
+      return { platform: "soundcloud", name: parsed.name, items: parsed.items };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (detected.platform === "tidal") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+    try {
+      const res = await fetch(detected.url, { signal: controller.signal, headers: { "user-agent": BROWSER_UA } });
+      if (res.ok) {
+        const html = await res.text();
+        const parsed = parseAppleMusicHtml(html);
+        if (parsed.items.length > 0) {
+          return { platform: "tidal", name: parsed.name || "Tidal", items: parsed.items };
+        }
+      }
+    } catch {
+      /* fallback error */
+    } finally {
+      clearTimeout(timer);
+    }
+    throw new Error("Tidal bloqueó la lectura directa de esa lista. Exporta la lista en TXT/CSV/M3U e impórtala aquí.");
+  }
+
+  const parsedText = parseM3uOrTextTracklist(detected.text, fallbackName || "Lista importada");
+  if (!parsedText.items.length) {
+    throw new Error("Pega un enlace de Spotify, YouTube, SoundCloud, Apple Music o Deezer, o una lista en formato Artista - Canción.");
+  }
+  return {
+    platform: fallbackName ? "file" : "text",
+    name: parsedText.name,
+    items: parsedText.items,
+  };
+}
+
+export async function searchCandidatesForItem(target: SpotifyTrackInput): Promise<{
+  match: Track | null;
+  candidates: Track[];
+  strict: boolean;
+  confidence: number;
+}> {
+  const baseTitle = stripFeatTag(target.title) || target.title.trim();
+  const primaryArtist =
+    target.artist.split(/[,/&]|\b(?:ft\.?|feat\.?|featuring|with|con|x)\b/i)[0]?.trim() ?? target.artist.trim();
+  const query = `${target.title} ${target.artist}`.replace(/\s+/g, " ").trim().slice(0, 120);
+  const cleanQuery = `${baseTitle} ${primaryArtist}`.replace(/\s+/g, " ").trim().slice(0, 120) || query;
+  if (!query) return { match: null, candidates: [], strict: false, confidence: 0 };
+
+  const [scHits, ytMusicHits, audHits] = await Promise.all([
+    searchSoundCloudTracks(cleanQuery, 8),
+    searchYouTubeMusic(query, true),
+    searchAudiusTracks(cleanQuery, 4),
+  ]);
+
+  let ytPool = ytMusicHits;
+  if (ytPool.length === 0) {
+    ytPool = await searchYouTubeHtml(query);
+  }
+
+  const pool = takeUniqueTracks([...scHits, ...ytPool, ...audHits], 10);
+  const strictHits = pool.filter((cand) => isStrictTrackMatch(target, cand));
+  const best = (strictHits.length > 0 ? pickBestMatch(target, strictHits) : pickBestMatch(target, pool)) ?? null;
+  const bestScore = best ? scoreTrackCandidate(target, best) : 0;
+  const confidence = best ? Math.max(0.15, Math.min(0.99, Math.round((bestScore / 115) * 100) / 100)) : 0;
+
+  return {
+    match: best
+      ? {
+          ...best,
+          title: target.title.trim() || best.title,
+          artist: target.artist.trim() || best.artist,
+        }
+      : null,
+    candidates: pool.slice(0, 6),
+    strict: strictHits.length > 0,
+    confidence,
+  };
+}
+
+export async function matchTransferBatchDetailed(
+  items: SpotifyTrackInput[],
+  startIndex = 0,
+): Promise<TransferRowResult[]> {
+  const results: TransferRowResult[] = new Array(items.length);
+  let cursor = 0;
+  const concurrency = Math.min(8, Math.max(1, items.length));
+
+  async function worker() {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      const item = items[idx];
+      if (!item) continue;
+      const res = await searchCandidatesForItem(item);
+      const status = !res.match ? "unmatched" : res.strict && res.confidence >= 0.55 ? "matched" : "review";
+      results[idx] = {
+        index: startIndex + idx,
+        item,
+        status,
+        match: res.match,
+        candidates: res.candidates,
+        confidence: res.confidence,
+      };
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return results;
+}
+
+const lyricsCache = new Map<string, { at: number; payload: LyricsPayload }>();
+
+export async function fetchSyncedLyrics(
+  title: string,
+  artist: string,
+  durationSec?: number,
+): Promise<LyricsPayload> {
+  const cleanTitleStr = stripFeatTag(title) || title.trim();
+  const cleanArtistStr =
+    artist
+      .split(/[,/&]|\b(?:ft\.?|feat\.?|featuring|with|con|x)\b/i)[0]
+      ?.trim() || artist.trim();
+  const cacheKey = `${cleanTitleStr.toLowerCase()}::${cleanArtistStr.toLowerCase()}`;
+  const cached = lyricsCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.payload;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const params = new URLSearchParams({
+      track_name: cleanTitleStr,
+      artist_name: cleanArtistStr,
+    });
+    if (durationSec && durationSec > 0) params.set("duration", String(Math.round(durationSec)));
+    let row: { syncedLyrics?: string | null; plainLyrics?: string | null } | null = null;
+    try {
+      row = (await readJson(`https://lrclib.net/api/get?${params.toString()}`, controller.signal)) as {
+        syncedLyrics?: string | null;
+        plainLyrics?: string | null;
+      };
+    } catch {
+      const q = `${cleanTitleStr} ${cleanArtistStr}`.trim();
+      const list = (await readJson(
+        `https://lrclib.net/api/search?q=${encodeURIComponent(q)}`,
+        controller.signal,
+      )) as Array<{ syncedLyrics?: string | null; plainLyrics?: string | null }>;
+      if (Array.isArray(list) && list.length > 0) {
+        row = list.find((r) => Boolean(r.syncedLyrics)) ?? list[0] ?? null;
+      }
+    }
+
+    const synced = row?.syncedLyrics ? parseLrcTimestampLines(row.syncedLyrics) : [];
+    const payload: LyricsPayload = {
+      source: "lrclib",
+      synced,
+      plain: row?.plainLyrics ?? null,
+      title,
+      artist,
+    };
+    lyricsCache.set(cacheKey, { at: Date.now(), payload });
+    return payload;
+  } catch {
+    return { source: "none", synced: [], plain: null, title, artist };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let exploreCache: { at: number; data: ExploreData } | null = null;
+
+export async function fetchExploreCatalog(): Promise<ExploreData> {
+  if (exploreCache && Date.now() - exploreCache.at < CACHE_TTL_MS) return exploreCache.data;
+  try {
+    const [newReleasesRaw, topSpainRaw, topGlobalRaw] = await Promise.all([
+      searchYouTubeMusic("Novedades música urbana pop 2025", true),
+      searchSoundCloudTracks("Quevedo Morad Saiko Bad Bunny Beny Jr", 14),
+      searchYouTubeMusic("Global top hits Billie Eilish The Weeknd Sabrina Carpenter", true),
+    ]);
+    const data: ExploreData = {
+      newReleases: takeUniqueTracks(newReleasesRaw, 14).length ? takeUniqueTracks(newReleasesRaw, 14) : TRACKS.slice(0, 12),
+      topSpain: takeUniqueTracks(topSpainRaw, 14).length ? takeUniqueTracks(topSpainRaw, 14) : TRACKS.slice(32, 42),
+      topGlobal: takeUniqueTracks(topGlobalRaw, 14).length ? takeUniqueTracks(topGlobalRaw, 14) : TRACKS.slice(12, 24),
+    };
+    exploreCache = { at: Date.now(), data };
+    return data;
+  } catch {
+    return {
+      newReleases: TRACKS.slice(0, 12),
+      topSpain: TRACKS.slice(32, 42),
+      topGlobal: TRACKS.slice(12, 24),
+    };
+  }
+}
+
+export async function fetchSponsorBlockSegments(videoId: string): Promise<SponsorSegment[]> {
+  if (!/^[A-Za-z0-9_-]{10,12}$/.test(videoId)) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const categories = encodeURIComponent(JSON.stringify(["music_offtopic", "sponsor", "intro", "outro"]));
+    const data = (await readJson(
+      `https://sponsor.ajay.app/api/skipSegments?videoID=${encodeURIComponent(videoId)}&categories=${categories}`,
+      controller.signal,
+    )) as Array<{ category?: string; segment?: [number, number] }>;
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter((row) => Array.isArray(row.segment) && typeof row.segment[0] === "number" && typeof row.segment[1] === "number")
+      .map((row) => ({
+        category: row.category ?? "music_offtopic",
+        startTime: row.segment![0],
+        endTime: row.segment![1],
+      }));
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const jamRooms = new Map<string, JamRoom>();
+
+function generateJamCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i += 1) {
+    code += chars[Math.floor(Math.random() * chars.length)] ?? "A";
+  }
+  return code;
+}
+
+export function createJamRoom(input: {
+  hostName?: string;
+  queueOrder?: JamQueueOrder;
+  allowGuestAdd?: boolean;
+  allowGuestControl?: boolean;
+  currentTrack?: Track | null;
+  queue?: Track[];
+  playing?: boolean;
+  positionSec?: number;
+}): JamRoom {
+  let code = generateJamCode();
+  while (jamRooms.has(code)) code = generateJamCode();
+  const hostName = (input.hostName ?? "Anfitrión").trim().slice(0, 32) || "Anfitrión";
+  const room: JamRoom = {
+    code,
+    hostName,
+    queueOrder: input.queueOrder === "round_robin" ? "round_robin" : "fifo",
+    allowGuestAdd: input.allowGuestAdd !== false,
+    allowGuestControl: input.allowGuestControl === true,
+    listeners: [hostName],
+    currentTrack: input.currentTrack ?? null,
+    queue: Array.isArray(input.queue) ? input.queue.slice(0, 100) : [],
+    playing: Boolean(input.playing),
+    positionSec: Number.isFinite(input.positionSec) ? Number(input.positionSec) : 0,
+    updatedAt: Date.now(),
+  };
+  jamRooms.set(code, room);
+  return room;
+}
+
+export function getJamRoom(code: string): JamRoom | null {
+  return jamRooms.get(code.trim().toUpperCase()) ?? null;
+}
+
+export function joinJamRoom(code: string, name: string): JamRoom | null {
+  const room = getJamRoom(code);
+  if (!room) return null;
+  const cleanName = name.trim().slice(0, 32) || "Invitado";
+  if (!room.listeners.includes(cleanName)) {
+    room.listeners = [...room.listeners.slice(0, 24), cleanName];
+  }
+  room.updatedAt = Date.now();
+  return room;
+}
+
+export function syncJamRoom(
+  code: string,
+  patch: Partial<Pick<JamRoom, "currentTrack" | "queue" | "playing" | "positionSec" | "queueOrder" | "allowGuestAdd" | "allowGuestControl">>,
+): JamRoom | null {
+  const room = getJamRoom(code);
+  if (!room) return null;
+  if (patch.currentTrack !== undefined) room.currentTrack = patch.currentTrack;
+  if (Array.isArray(patch.queue)) room.queue = patch.queue.slice(0, 100);
+  if (typeof patch.playing === "boolean") room.playing = patch.playing;
+  if (typeof patch.positionSec === "number" && Number.isFinite(patch.positionSec)) room.positionSec = patch.positionSec;
+  if (patch.queueOrder) room.queueOrder = patch.queueOrder;
+  if (typeof patch.allowGuestAdd === "boolean") room.allowGuestAdd = patch.allowGuestAdd;
+  if (typeof patch.allowGuestControl === "boolean") room.allowGuestControl = patch.allowGuestControl;
+  room.updatedAt = Date.now();
+  return room;
+}
+

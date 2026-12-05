@@ -1,15 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  detectTransferInput,
   foldText,
   isStrictTrackMatch,
   isUnwantedVariant,
+  parseAppleMusicHtml,
   parseDurationText,
+  parseLrcTimestampLines,
+  parseM3uOrTextTracklist,
   parseSpotifyEmbed,
   parseSpotifyPathfinderPage,
   parseSpotifyUrl,
   parseYouTubeHtmlSearch,
   parseYouTubeMusicSearch,
+  parseYouTubePlaylistHtml,
   pickBestMatch,
   rankSearchResults,
   stripFeatTag,
@@ -351,5 +356,75 @@ test("isStrictTrackMatch accepts real collabs/chapter tags while rejecting varia
     true,
   );
 });
+
+test("detectTransferInput recognizes Spotify, YouTube, SoundCloud, Apple Music, Deezer, Tidal, and text lists", () => {
+  assert.equal(detectTransferInput("https://open.spotify.com/playlist/5ABHKGoOzxkaa28ttQV9sE").platform, "spotify");
+  assert.equal(detectTransferInput("https://music.youtube.com/playlist?list=PL1234567890abcdef").platform, "youtube");
+  assert.equal(detectTransferInput("https://soundcloud.com/morad/sets/reinsertado").platform, "soundcloud");
+  assert.equal(detectTransferInput("https://music.apple.com/es/playlist/top-100/pl.u-12345").platform, "apple_music");
+  assert.equal(detectTransferInput("https://www.deezer.com/es/playlist/908622995").platform, "deezer");
+  assert.equal(detectTransferInput("https://tidal.com/browse/playlist/1234-5678").platform, "tidal");
+  assert.equal(detectTransferInput("The Weeknd - Blinding Lights\nQuevedo - Columbia").platform, "text");
+});
+
+test("parseM3uOrTextTracklist parses M3U, numbered lines, CSV, and JSON exports", () => {
+  const m3u = parseM3uOrTextTracklist(`#EXTM3U
+#PLAYLIST:Noche de Verano
+#EXTINF:200,The Weeknd - Blinding Lights
+/music/blinding.mp3
+#EXTINF:186,Quevedo - Columbia`);
+  assert.equal(m3u.name, "Noche de Verano");
+  assert.equal(m3u.items.length, 2);
+  assert.deepEqual(m3u.items[0], { artist: "The Weeknd", title: "Blinding Lights", durationSec: 200 });
+
+  const plain = parseM3uOrTextTracklist("1. Morad - Pelele\n2) Beny Jr - Fotos");
+  assert.equal(plain.items.length, 2);
+  assert.equal(plain.items[1]?.artist, "Beny Jr");
+  assert.equal(plain.items[1]?.title, "Fotos");
+
+  const jsonExport = parseM3uOrTextTracklist(JSON.stringify([{ title: "Columbia", artist: "Quevedo", durationSec: 186 }]));
+  assert.equal(jsonExport.items[0]?.title, "Columbia");
+});
+
+test("parseLrcTimestampLines extracts sorted timestamps and lyrics text", () => {
+  const lines = parseLrcTimestampLines(`[00:25.10] Primera línea
+[00:12.50] Intro suave
+[01:02.000][00:40.25] Estribillo`);
+  assert.equal(lines.length, 4);
+  assert.deepEqual(lines[0], { timeMs: 12500, text: "Intro suave" });
+  assert.deepEqual(lines[1], { timeMs: 25100, text: "Primera línea" });
+  assert.deepEqual(lines[3], { timeMs: 62000, text: "Estribillo" });
+});
+
+test("parseYouTubePlaylistHtml and parseAppleMusicHtml extract playlist tracks cleanly", () => {
+  const ytHtml = `<script>var ytInitialData = ${JSON.stringify({
+    metadata: { playlistMetadataRenderer: { title: "Hits YT" } },
+    contents: {
+      items: [
+        {
+          playlistVideoRenderer: {
+            title: { runs: [{ text: "Quevedo - Columbia (Video Oficial)" }] },
+            shortBylineText: { runs: [{ text: "Quevedo" }] },
+            lengthSeconds: "206",
+          },
+        },
+      ],
+    },
+  })};</script>`;
+  const ytParsed = parseYouTubePlaylistHtml(ytHtml);
+  assert.equal(ytParsed.name, "Hits YT");
+  assert.equal(ytParsed.items[0]?.title, "Columbia");
+  assert.equal(ytParsed.items[0]?.durationSec, 206);
+
+  const appleHtml = `<html><head><title>Top España - Apple Music</title><script type="application/ld+json">${JSON.stringify({
+    name: "Top España",
+    track: [{ name: "Pelele", byArtist: { name: "Morad" }, duration: "PT3M12S" }],
+  })}</script></head></html>`;
+  const appleParsed = parseAppleMusicHtml(appleHtml);
+  assert.equal(appleParsed.name, "Top España");
+  assert.equal(appleParsed.items[0]?.title, "Pelele");
+  assert.equal(appleParsed.items[0]?.durationSec, 192);
+});
+
 
 

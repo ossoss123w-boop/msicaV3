@@ -1,4 +1,9 @@
-/** Icono de la app. */
+import { APP_ICONS } from "@/lib/eq-presets";
+import { usePrefs } from "@/lib/prefs";
+
+/** Icono dinámico de la app según el estilo elegido en Ajustes > Icono de la app. */
 export function Logo({ className }: { className?: string }) {
-  return <img className={className} src="/brand-mark.png" alt="" draggable={false} />;
+  const appIcon = usePrefs((state) => state.appIcon);
+  const src = APP_ICONS.find((icon) => icon.id === appIcon)?.badgeUrl ?? "/brand-mark.png";
+  return <img className={className} src={src} alt="" draggable={false} />;
 }

@@ -1,9 +1,12 @@
 import {
+  fetchLyricsApi,
+  fetchSponsorBlockApi,
   findYouTubeFallbackVideoId,
   resolveNativeStreamApi,
   searchTracksApi,
   type ResolvedStreamInfo,
 } from "./api";
+import { audioDsp } from "./audio-dsp";
 import { BRAND } from "./brand";
 import { getLocalAudioUrl } from "./local-library";
 import { sessionArtwork } from "./media";
@@ -11,14 +14,18 @@ import {
   isNativeAudioPaused,
   loadAndPlayNativeAudio,
   pauseNativeAudio,
+  pauseNativeAudioWithFade,
   playNativeAudio,
   primeNativeAudio,
   readNativeAudioTimes,
   seekNativeAudio,
   setNativeAudioHooks,
+  setNativeAudioOutputDevice,
+  setNativeAudioPace,
   setNativeAudioVolume,
   startBgKeepalive,
   stopBgKeepalive,
+  tryAttachAudioDspIfSafe,
 } from "./native-audio";
 import {
   buildMediaPositionState,
@@ -68,6 +75,9 @@ let activeEngine: "native" | "youtube" = "native";
 let loadedNativeTrackId: string | null = null;
 let isArming = false;
 let armSerial = 0;
+let sleepCheckTimer = 0;
+let wakeLockSentinel: { release: () => Promise<void> } | null = null;
+let lastSkippedSponsorKey = "";
 
 const unembeddableIds = new Set<string>();
 const recoveryCounts = new Map<string, number>();
@@ -396,6 +406,7 @@ function startYoutubeTicker() {
       syncSession(currentTrack(), true, true);
     }
     const times = readTimes();
+    handlePlaybackTimeTick(times.progress, times.duration || usePlayer.getState().duration);
     const prevState = usePlayer.getState();
     const duration = times.duration || prevState.duration;
     if (Math.abs(times.progress - prevState.progress) < 0.25 && duration === prevState.duration) return;
@@ -435,6 +446,109 @@ async function resolveYoutubeFallbackId(track: Track): Promise<string | null> {
   return found;
 }
 
+export function syncAudioPrefsToEngines() {
+  const prefs = usePrefs.getState();
+  const effectiveVol = prefs.muted ? 0 : prefs.volume;
+  setNativeAudioVolume(effectiveVol, prefs.logVolume);
+  applyYoutubeVolume(effectiveVol);
+  setNativeAudioPace(prefs.speed, prefs.keepPitch, prefs.transpose);
+  void setNativeAudioOutputDevice(prefs.outputDeviceId);
+  audioDsp.applySettings({
+    eqOn: prefs.eqOn,
+    eqGains: prefs.eqGains,
+    eqNoClip: prefs.eqNoClip,
+    reverb: prefs.reverb,
+    reverbRoom: prefs.reverbRoom,
+    normalize: prefs.normalize,
+    crossfeed: prefs.crossfeed,
+    mono: prefs.mono,
+    balance: prefs.balance,
+  });
+  void syncWakeLock(prefs.keepScreenOn && usePlayer.getState().playing);
+}
+
+async function syncWakeLock(wantActive: boolean) {
+  if (typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
+  try {
+    if (wantActive && !wakeLockSentinel) {
+      wakeLockSentinel = await (navigator as unknown as {
+        wakeLock: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+      }).wakeLock.request("screen");
+    } else if (!wantActive && wakeLockSentinel) {
+      await wakeLockSentinel.release().catch(() => undefined);
+      wakeLockSentinel = null;
+    }
+  } catch {
+    /* wakeLock unsupported or page hidden */
+  }
+}
+
+export async function loadLyricsForCurrentTrack(force = false) {
+  const track = currentTrack();
+  if (!track) return;
+  const st = usePlayer.getState();
+  if (!force && st.lyricsTrackId === track.id && st.lyricsData) return;
+  usePlayer.setState({ lyricsTrackId: track.id, lyricsLoading: true });
+  try {
+    const data = await fetchLyricsApi(track.title, track.artist, track.duration || undefined);
+    if (currentTrack()?.id === track.id) {
+      usePlayer.setState({ lyricsTrackId: track.id, lyricsData: data, lyricsLoading: false });
+    }
+  } catch {
+    if (currentTrack()?.id === track.id) {
+      usePlayer.setState({ lyricsLoading: false });
+    }
+  }
+}
+
+async function loadSponsorSegmentsIfVideo(track: Track) {
+  lastSkippedSponsorKey = "";
+  if (!usePrefs.getState().sponsorblock || !isDirectYoutubeTrackId(track.id)) {
+    usePlayer.setState({ sponsorSegments: [] });
+    return;
+  }
+  const segments = await fetchSponsorBlockApi(track.id);
+  if (currentTrack()?.id === track.id) {
+    usePlayer.setState({ sponsorSegments: segments });
+  }
+}
+
+function handlePlaybackTimeTick(progress: number, duration: number) {
+  const st = usePlayer.getState();
+  const prefs = usePrefs.getState();
+
+  // Enforce A-B Loop
+  if (st.abLoop.enabled && st.abLoop.a !== null && st.abLoop.b !== null && st.abLoop.b > st.abLoop.a) {
+    if (progress >= st.abLoop.b || progress < st.abLoop.a - 0.5) {
+      seek(st.abLoop.a);
+      return;
+    }
+  }
+
+  // Enforce SponsorBlock skip segments
+  if (prefs.sponsorblock && st.sponsorSegments.length > 0 && st.playing) {
+    for (const seg of st.sponsorSegments) {
+      const key = `${seg.startTime}-${seg.endTime}`;
+      if (progress >= seg.startTime && progress < seg.endTime - 0.5 && lastSkippedSponsorKey !== key) {
+        lastSkippedSponsorKey = key;
+        seek(seg.endTime);
+        st.showToast({ message: "Segmento saltado (SponsorBlock)", kind: "info" });
+        return;
+      }
+    }
+  }
+
+  // Check Sleep Timer expiry
+  if (st.sleepTimer.mode === "minutes" && st.sleepTimer.endsAt && Date.now() >= st.sleepTimer.endsAt) {
+    usePlayer.setState({ sleepTimer: { mode: "off", endsAt: null, minutes: 0 } });
+    if (st.playing) {
+      void togglePlay();
+      st.showToast({ message: "Temporizador de apagado finalizado.", kind: "info" });
+    }
+  }
+  void duration;
+}
+
 async function arm(track: Track) {
   armSerial += 1;
   const serial = armSerial;
@@ -447,7 +561,14 @@ async function arm(track: Track) {
   syncKeepaliveForPhase("resolving", "native");
   usePrefs.getState().remember([track]);
   usePrefs.getState().pushRecent(track.id);
+  usePlayer.setState({
+    abLoop: { a: null, b: null, enabled: false },
+    sponsorSegments: [],
+    lyricsData: usePlayer.getState().lyricsTrackId === track.id ? usePlayer.getState().lyricsData : null,
+  });
   installMediaSession();
+  void loadLyricsForCurrentTrack();
+  void loadSponsorSegmentsIfVideo(track);
 
   try {
     const direct = await resolveDirectLocalOrExternal(track);
@@ -462,10 +583,10 @@ async function arm(track: Track) {
       holdPause(3200);
       syncKeepaliveForPhase("loading", "native");
       syncSession(track, true, true);
-      const { volume, muted } = usePrefs.getState();
       await loadAndPlayNativeAudio(direct.url, direct.kind);
       if (serial !== armSerial) return;
-      setNativeAudioVolume(muted ? 0 : volume);
+      tryAttachAudioDspIfSafe(direct.url);
+      syncAudioPrefsToEngines();
       ensureNativeBgWatchdog();
       if (isNativeAudioPaused()) {
         scheduleNativeBgResume(track.id);
@@ -499,11 +620,11 @@ async function arm(track: Track) {
       holdPause(3200);
       syncKeepaliveForPhase("loading", "native");
       syncSession(track, true, true);
-      const { volume, muted } = usePrefs.getState();
       try {
         await loadAndPlayNativeAudio(resolved.url, resolved.kind);
         if (serial !== armSerial) return;
-        setNativeAudioVolume(muted ? 0 : volume);
+        tryAttachAudioDspIfSafe(resolved.url);
+        syncAudioPrefsToEngines();
         ensureNativeBgWatchdog();
         if (isNativeAudioPaused()) {
           scheduleNativeBgResume(track.id);
@@ -533,7 +654,8 @@ async function arm(track: Track) {
             syncKeepaliveForPhase("loading", "native");
             await loadAndPlayNativeAudio(freshResolved.url, freshResolved.kind);
             if (serial !== armSerial) return;
-            setNativeAudioVolume(muted ? 0 : volume);
+            tryAttachAudioDspIfSafe(freshResolved.url);
+            syncAudioPrefsToEngines();
             ensureNativeBgWatchdog();
             if (isNativeAudioPaused()) {
               scheduleNativeBgResume(track.id);
@@ -645,12 +767,17 @@ export async function playIndex(index: number) {
 export async function togglePlay() {
   const track = currentTrack();
   if (!track) return;
+  const prefs = usePrefs.getState();
   if (usePlayer.getState().playing) {
     userPaused = true;
     clearBgResumeTimers();
     stopBgKeepalive();
-    if (activeEngine === "native") pauseNativeAudio();
-    else pauseVideo();
+    void syncWakeLock(false);
+    if (activeEngine === "native") {
+      await pauseNativeAudioWithFade(prefs.pauseFade, prefs.muted ? 0 : prefs.volume, prefs.logVolume);
+    } else {
+      pauseVideo();
+    }
     stopTicker();
     usePlayer.setState({ playing: false });
     syncSession(track, false);
@@ -664,6 +791,7 @@ export async function togglePlay() {
   try {
     holdPause();
     installMediaSession();
+    syncAudioPrefsToEngines();
     if (activeEngine === "native" && loadedNativeTrackId === track.id) {
       syncSession(track, true);
       await playNativeAudio();
@@ -687,8 +815,23 @@ export async function togglePlay() {
 
 export async function next() {
   const { queue, index, repeat } = usePlayer.getState();
-  const decision = computeNextIndex(index, queue.length, repeat);
-  if (decision.action === "play") {
+  const prefs = usePrefs.getState();
+  let cursor = index;
+  let attempts = 0;
+  while (attempts < queue.length) {
+    const decision = computeNextIndex(cursor, queue.length, repeat);
+    if (decision.action !== "play") break;
+    const candidate = queue[decision.nextIndex];
+    if (
+      prefs.ratingPrefs.skipDisliked &&
+      candidate &&
+      prefs.disliked.includes(candidate.id) &&
+      queue.length > 1
+    ) {
+      cursor = decision.nextIndex;
+      attempts += 1;
+      continue;
+    }
     await playIndex(decision.nextIndex);
     return;
   }
@@ -725,18 +868,19 @@ export function seek(seconds: number) {
 
 export function setVolume(volume: number) {
   const nextVol = Math.min(100, Math.max(0, Math.round(volume)));
-  usePrefs.getState().setVolume(nextVol);
-  if (nextVol > 0) usePrefs.getState().setMuted(false);
-  setNativeAudioVolume(nextVol);
+  const prefs = usePrefs.getState();
+  prefs.setVolume(nextVol);
+  if (nextVol > 0) prefs.setMuted(false);
+  setNativeAudioVolume(nextVol, prefs.logVolume);
   applyYoutubeVolume(nextVol);
 }
 
 export function toggleMute() {
-  const { muted, volume } = usePrefs.getState();
-  const nextMuted = !muted;
-  usePrefs.getState().setMuted(nextMuted);
-  const effective = nextMuted ? 0 : volume;
-  setNativeAudioVolume(effective);
+  const prefs = usePrefs.getState();
+  const nextMuted = !prefs.muted;
+  prefs.setMuted(nextMuted);
+  const effective = nextMuted ? 0 : prefs.volume;
+  setNativeAudioVolume(effective, prefs.logVolume);
   applyYoutubeVolume(effective);
 }
 
@@ -761,8 +905,145 @@ export function cycleRepeat() {
   usePlayer.setState({ repeat: nextMode });
 }
 
+export function addToQueueNext(track: Track) {
+  usePrefs.getState().remember([track]);
+  const st = usePlayer.getState();
+  if (st.queue.length === 0) {
+    void playTrack(track, [track]);
+    return;
+  }
+  const nextQueue = [...st.queue];
+  const existingIdx = nextQueue.findIndex((t) => t.id === track.id);
+  let targetIdx = st.index + 1;
+  if (existingIdx !== -1 && existingIdx !== st.index) {
+    nextQueue.splice(existingIdx, 1);
+    if (existingIdx < st.index) targetIdx -= 1;
+  }
+  if (existingIdx !== st.index) {
+    nextQueue.splice(targetIdx, 0, track);
+    usePlayer.setState({ queue: nextQueue });
+  }
+  st.showToast({ message: `A continuación: ${track.title}`, kind: "success" });
+}
+
+export function addToQueueEnd(track: Track) {
+  usePrefs.getState().remember([track]);
+  const st = usePlayer.getState();
+  if (st.queue.length === 0) {
+    void playTrack(track, [track]);
+    return;
+  }
+  if (!st.queue.some((t) => t.id === track.id)) {
+    usePlayer.setState({ queue: [...st.queue, track] });
+  }
+  st.showToast({ message: `Añadida a la cola: ${track.title}`, kind: "success" });
+}
+
+export function removeFromQueue(idx: number) {
+  const st = usePlayer.getState();
+  if (idx < 0 || idx >= st.queue.length || idx === st.index) return;
+  const nextQueue = st.queue.filter((_, i) => i !== idx);
+  const nextIndex = idx < st.index ? st.index - 1 : st.index;
+  usePlayer.setState({ queue: nextQueue, index: nextIndex });
+}
+
+export function moveQueueItem(fromIdx: number, toIdx: number) {
+  const st = usePlayer.getState();
+  if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= st.queue.length || toIdx >= st.queue.length) return;
+  const activeId = st.queue[st.index]?.id;
+  const nextQueue = [...st.queue];
+  const [moved] = nextQueue.splice(fromIdx, 1);
+  if (!moved) return;
+  nextQueue.splice(toIdx, 0, moved);
+  const nextIndex = activeId ? Math.max(0, nextQueue.findIndex((t) => t.id === activeId)) : st.index;
+  usePlayer.setState({ queue: nextQueue, index: nextIndex });
+}
+
+export function clearUpcomingQueue() {
+  const st = usePlayer.getState();
+  const current = st.queue[st.index];
+  if (!current) return;
+  usePlayer.setState({ queue: [current], index: 0 });
+}
+
+export function shuffleUpcomingQueue() {
+  const { queue, index } = usePlayer.getState();
+  if (queue.length <= 1) return;
+  const shuffled = shuffleQueuePreservingCurrent(queue, index);
+  usePlayer.setState({ shuffle: true, queue: shuffled.queue, index: shuffled.index });
+}
+
+export function startSleepTimer(mode: "off" | "minutes" | "end_of_song", minutes = 30) {
+  if (sleepCheckTimer && typeof window !== "undefined") {
+    window.clearInterval(sleepCheckTimer);
+    sleepCheckTimer = 0;
+  }
+  if (mode === "off") {
+    usePlayer.setState({ sleepTimer: { mode: "off", endsAt: null, minutes: 0 } });
+    return;
+  }
+  if (mode === "end_of_song") {
+    usePlayer.setState({ sleepTimer: { mode: "end_of_song", endsAt: null, minutes: 0 } });
+    return;
+  }
+  const endsAt = Date.now() + minutes * 60_000;
+  usePlayer.setState({ sleepTimer: { mode: "minutes", endsAt, minutes } });
+  if (typeof window !== "undefined") {
+    sleepCheckTimer = window.setInterval(() => {
+      const st = usePlayer.getState();
+      if (st.sleepTimer.mode !== "minutes" || !st.sleepTimer.endsAt) {
+        window.clearInterval(sleepCheckTimer);
+        sleepCheckTimer = 0;
+        return;
+      }
+      if (Date.now() >= st.sleepTimer.endsAt) {
+        window.clearInterval(sleepCheckTimer);
+        sleepCheckTimer = 0;
+        usePlayer.setState({ sleepTimer: { mode: "off", endsAt: null, minutes: 0 } });
+        if (st.playing) {
+          void togglePlay();
+          st.showToast({ message: "Temporizador finalizado. Música pausada.", kind: "info" });
+        }
+      }
+    }, 1000);
+  }
+}
+
+export function setAbPoint(point: "a" | "b" | "clear" | "toggle") {
+  const st = usePlayer.getState();
+  if (point === "clear") {
+    st.clearAbLoop();
+    return;
+  }
+  if (point === "toggle") {
+    st.setAbLoop({ enabled: !st.abLoop.enabled });
+    return;
+  }
+  if (point === "a") {
+    const a = st.progress;
+    const b = st.abLoop.b !== null && st.abLoop.b > a + 0.5 ? st.abLoop.b : null;
+    st.setAbLoop({ a, b, enabled: Boolean(b !== null) });
+    return;
+  }
+  const b = st.progress;
+  const a = st.abLoop.a !== null && st.abLoop.a < b - 0.5 ? st.abLoop.a : 0;
+  st.setAbLoop({ a, b, enabled: b > a + 0.5 });
+}
+
 function onEnded() {
-  const { repeat, index, queue } = usePlayer.getState();
+  const st = usePlayer.getState();
+  if (st.sleepTimer.mode === "end_of_song") {
+    usePlayer.setState({ sleepTimer: { mode: "off", endsAt: null, minutes: 0 }, playing: false, progress: 0 });
+    userPaused = true;
+    clearBgResumeTimers();
+    stopTicker();
+    stopBgKeepalive();
+    syncSession(currentTrack(), false);
+    st.showToast({ message: "Temporizador: detenido al finalizar la canción.", kind: "info" });
+    return;
+  }
+
+  const { repeat, index, queue } = st;
   if (repeat === "one") {
     const track = queue[index];
     if (!track) return;
@@ -785,6 +1066,18 @@ function onEnded() {
     }
     return;
   }
+
+  // Respect Autoplay toggle when reaching the end of a non-repeating queue
+  if (repeat === "off" && index >= queue.length - 1 && !usePrefs.getState().autoplay) {
+    userPaused = true;
+    clearBgResumeTimers();
+    stopTicker();
+    stopBgKeepalive();
+    usePlayer.setState({ playing: false, progress: 0 });
+    syncSession(currentTrack(), false);
+    return;
+  }
+
   const decision = computeNextIndex(index, queue.length, repeat);
   if (decision.action === "play") {
     holdPause(3500);
@@ -981,6 +1274,7 @@ setNativeAudioHooks({
   },
   onTimeUpdate: (progress, duration) => {
     if (activeEngine !== "native") return;
+    handlePlaybackTimeTick(progress, duration);
     const prevState = usePlayer.getState();
     const resolvedDuration = duration > 0 ? duration : prevState.duration;
     const durationJustResolved = duration > 0 && Math.abs(duration - prevState.duration) >= 1;

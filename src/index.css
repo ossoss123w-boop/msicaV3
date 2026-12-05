@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @font-face {
   font-family: "Outfit";
@@ -28,15 +29,139 @@
   font-style: normal;
   font-display: swap;
 }
+@font-face {
+  font-family: "DM Sans";
+  src: url("/fonts/DMSans-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("/fonts/DMSans-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("/fonts/DMSans-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("/fonts/DMSans-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-ExtraBold.ttf") format("truetype");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("/fonts/InstrumentSans-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("/fonts/InstrumentSans-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("/fonts/InstrumentSans-SemiBold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url("/fonts/GoogleSansFlex-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url("/fonts/GoogleSansFlex-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url("/fonts/GoogleSansFlex-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url("/fonts/GoogleSansFlex-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
 
 @theme {
-  --color-ink: #0a0a0a;
-  --color-fg: #f3f3f3;
-  --color-muted: #9a9a9a;
-  --color-accent: #e10600;
-  --color-accent-fg: #fff5f5;
-  --color-glass: #141414;
+  --color-ink: #0a0a0c;
+  --color-fg: #f3f3f6;
+  --color-muted: #9a9aa6;
+  --color-accent: #ff2d55;
+  --color-accent-fg: #ffffff;
+  --color-glass: #151519;
   --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
+}
+
+:root {
+  --ytm-card-r: 14px;
+  --ytm-panel-r: 18px;
+  --ytm-search-r: 999px;
+  --ytm-cover-r: 14px;
+  --ytm-bar-r: 18px;
+  --ytm-font: var(--font-sans);
+  --ytm-sidebar-w: 15.25rem;
+}
+
+html.light {
+  color-scheme: light;
+  --color-ink: #f3f4f7;
+  --color-fg: #121318;
+  --color-muted: #585b68;
+  --color-glass: #ffffff;
+  --color-accent-fg: #ffffff;
 }
 
 @layer base {
@@ -47,6 +172,8 @@
   button,
   [role="button"],
   input,
+  select,
+  textarea,
   label {
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
@@ -56,6 +183,9 @@
     background: var(--color-ink);
     overscroll-behavior: none;
   }
+  html.light {
+    color-scheme: light;
+  }
   body {
     margin: 0;
     min-height: 100%;
@@ -63,11 +193,13 @@
     overscroll-behavior: none;
     background: var(--color-ink);
     color: var(--color-fg);
-    font-family: var(--font-sans);
+    font-family: var(--ytm-font);
     line-height: 1.5;
   }
   button,
-  input {
+  input,
+  select,
+  textarea {
     font: inherit;
     color: inherit;
   }
@@ -1774,4 +1906,316 @@ html[data-compact="on"] .player-bar {
 html[data-motion="off"] .splash-stage {
   display: none;
 }
+
+/* ==== ytm-rs Shell, Kawarp Backdrop, Now Playing, Karaoke, Settings & Popovers ==== */
+@media (min-width: 900px) {
+  .app-shell {
+    grid-template-columns: var(--ytm-sidebar-w) minmax(0, 1fr);
+  }
+  html[data-sidebar-collapsed="true"] .app-shell {
+    grid-template-columns: 4.5rem minmax(0, 1fr);
+  }
+}
+@media (max-width: 899px) {
+  .app-shell,
+  html[data-sidebar-collapsed="true"] .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .player-meta .icon-btn {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}
+.side {
+  border-radius: var(--ytm-panel-r);
+  position: relative;
+}
+.side.is-collapsed {
+  padding-inline: 0.5rem;
+  align-items: center;
+}
+.side.is-collapsed .logo-name,
+.side.is-collapsed .side-label,
+.side.is-collapsed .side-empty,
+.side.is-collapsed .plist-name,
+.side.is-collapsed .plist-play,
+.side.is-collapsed .nav-label-text {
+  display: none;
+}
+.side.is-collapsed .nav-item,
+.side.is-collapsed .plist {
+  justify-content: center;
+  padding-inline: 0;
+}
+.side-resize-handle {
+  position: absolute;
+  top: 1rem;
+  bottom: 1rem;
+  right: -4px;
+  width: 8px;
+  cursor: col-resize;
+  border-radius: 999px;
+}
+.side-resize-handle:hover {
+  background: color-mix(in oklab, var(--color-accent) 45%, transparent);
+}
+
+.search-field {
+  border-radius: var(--ytm-search-r);
+}
+.topbar.is-centered .search-form {
+  margin-inline: auto;
+}
+.topbar:not(.is-centered) .search-form {
+  margin-left: 0.25rem;
+}
+
+.track-card {
+  border-radius: var(--ytm-card-r);
+}
+.cover {
+  border-radius: var(--ytm-cover-r);
+}
+
+.player-bar {
+  border-radius: var(--ytm-bar-r);
+  transition: border-radius 200ms ease, margin 200ms ease, background 200ms ease;
+}
+html[data-bar-style="floating"] .player-bar {
+  border-radius: 999px;
+  margin-inline: auto;
+  width: min(100%, 74rem);
+  padding-inline: 1.25rem;
+  box-shadow: 0 18px 42px color-mix(in oklab, #000000 35%, transparent);
+}
+html[data-bar-style="floating"] .player-bar .player-meta img {
+  border-radius: 999px;
+}
+.player-bar .range.no-knob::-webkit-slider-thumb {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.player-bar .progress:hover .range.no-knob::-webkit-slider-thumb {
+  opacity: 1;
+}
+
+.kawarp-bg {
+  position: fixed;
+  inset: -12%;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.kawarp-blob {
+  position: absolute;
+  width: 65vw;
+  height: 65vw;
+  max-width: 780px;
+  max-height: 780px;
+  border-radius: 50%;
+  filter: blur(80px) saturate(1.45);
+  background-size: cover;
+  background-position: center;
+  opacity: 0.55;
+  will-change: transform;
+  animation: kawarp-orbit 26s ease-in-out infinite alternate;
+}
+.kawarp-blob.b2 {
+  right: -8%;
+  bottom: -10%;
+  animation-duration: 32s;
+  animation-direction: alternate-reverse;
+}
+.kawarp-blob.b3 {
+  left: 25%;
+  top: 22%;
+  opacity: 0.35;
+  animation-duration: 22s;
+}
+@keyframes kawarp-orbit {
+  0% {
+    transform: translate3d(-4%, -3%, 0) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(5%, 4%, 0) scale(1.08) rotate(12deg);
+  }
+  100% {
+    transform: translate3d(-2%, 6%, 0) scale(0.96) rotate(-10deg);
+  }
+}
+
+.spin-record {
+  border-radius: 999px !important;
+  animation: aura-spin var(--spin-secs, 18s) linear infinite;
+  box-shadow: 0 0 0 8px rgba(10, 10, 12, 0.72), 0 18px 46px rgba(0, 0, 0, 0.5);
+}
+.spin-record.is-paused {
+  animation-play-state: paused;
+}
+
+/* Now Playing Full Overlay */
+.np-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  padding: max(0.9rem, env(safe-area-inset-top)) 1.25rem max(1rem, env(safe-area-inset-bottom));
+  background: color-mix(in oklab, var(--color-ink) 84%, transparent);
+  backdrop-filter: blur(36px) saturate(1.35);
+  -webkit-backdrop-filter: blur(36px) saturate(1.35);
+  animation: np-slide-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes np-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.np-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(17rem, 26rem) minmax(0, 1fr);
+  gap: 2.25rem;
+  align-items: center;
+  max-width: 82rem;
+  width: 100%;
+  margin-inline: auto;
+  padding-block: 0.75rem;
+}
+.np-body.is-art-only {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+@media (max-width: 899px) {
+  .np-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+    overflow: hidden;
+  }
+}
+
+.lyrics-stage {
+  height: 100%;
+  max-height: 68vh;
+  overflow-y: auto;
+  padding: 2.5rem 0.5rem 6rem;
+  scrollbar-width: none;
+  mask-image: linear-gradient(transparent 0%, black 12%, black 85%, transparent 100%);
+  -webkit-mask-image: linear-gradient(transparent 0%, black 12%, black 85%, transparent 100%);
+}
+.lyrics-stage::-webkit-scrollbar {
+  display: none;
+}
+.lyric-line {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.8rem;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease, filter 240ms ease, color 200ms ease;
+  color: color-mix(in oklab, var(--color-fg) 42%, transparent);
+}
+.lyric-line.is-active {
+  color: var(--lyric-sung, var(--color-fg));
+  transform: scale(1.035);
+  transform-origin: left center;
+}
+.lyric-line.is-far {
+  filter: blur(1.4px);
+  opacity: 0.38;
+}
+.lyric-sweep-text {
+  background-clip: text;
+  -webkit-background-clip: text;
+}
+
+.vis-bars {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  height: 2.1rem;
+}
+.vis-bars span {
+  width: 4px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  transition: height 90ms linear;
+}
+
+.popover-card {
+  position: absolute;
+  bottom: calc(100% + 0.65rem);
+  right: 0;
+  z-index: 38;
+  width: min(21rem, calc(100vw - 1.5rem));
+  padding: 0.9rem;
+  border-radius: 1rem;
+  background: color-mix(in oklab, var(--color-glass) 92%, transparent);
+  backdrop-filter: blur(26px) saturate(1.4);
+  -webkit-backdrop-filter: blur(26px) saturate(1.4);
+  border: 1px solid color-mix(in oklab, var(--color-fg) 16%, transparent);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.mini-floating {
+  position: fixed;
+  z-index: 48;
+  border-radius: 1.15rem;
+  background: color-mix(in oklab, var(--color-glass) 88%, transparent);
+  backdrop-filter: blur(24px) saturate(1.45);
+  -webkit-backdrop-filter: blur(24px) saturate(1.45);
+  border: 1px solid color-mix(in oklab, var(--color-fg) 18%, transparent);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.48);
+  overflow: hidden;
+  user-select: none;
+}
+
+.settings-modal {
+  position: fixed;
+  z-index: 52;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(62rem, calc(100vw - 1.5rem));
+  height: min(46rem, calc(100dvh - 2rem));
+  border-radius: 1.25rem;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 15.5rem minmax(0, 1fr);
+  background: color-mix(in oklab, var(--color-ink) 95%, var(--color-fg) 5%);
+  border: 1px solid color-mix(in oklab, var(--color-fg) 15%, transparent);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.65);
+}
+@media (max-width: 780px) {
+  .settings-modal {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    height: min(92dvh, 48rem);
+  }
+}
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.15rem 0.45rem;
+  border-radius: 0.4rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: color-mix(in oklab, var(--color-fg) 10%, transparent);
+  border: 1px solid color-mix(in oklab, var(--color-fg) 18%, transparent);
+}
+
 

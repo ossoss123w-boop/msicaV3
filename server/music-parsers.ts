@@ -887,4 +887,376 @@ export function rankSearchResults(
   return scored.slice(0, limit).map((item) => item.track);
 }
 
+export type MultiPlatformSource =
+  | { platform: "spotify"; url: string }
+  | { platform: "youtube"; listId: string; url: string }
+  | { platform: "soundcloud"; url: string }
+  | { platform: "apple_music"; country: string; kind: "playlist" | "album"; id: string; url: string }
+  | { platform: "deezer"; kind: "playlist" | "album" | "track"; id: string; url: string }
+  | { platform: "tidal"; kind: "playlist" | "album" | "track"; id: string; url: string }
+  | { platform: "text"; text: string };
+
+const YT_LIST_RE = /(?:youtube\.com|music\.youtube\.com)\/(?:playlist|watch)\?[^#\s]*\blist=([A-Za-z0-9_-]{8,})/i;
+const SOUNDCLOUD_SET_RE = /https?:\/\/(?:m\.|on\.)?soundcloud\.com\/[A-Za-z0-9_.-]+(?:\/sets\/[A-Za-z0-9_.-]+|\/likes)?/i;
+const APPLE_MUSIC_RE = /https?:\/\/music\.apple\.com\/([a-z]{2})\/(playlist|album)\/[^/]+\/(pl\.[A-Za-z0-9._-]+|\d+)/i;
+const DEEZER_RE = /https?:\/\/(?:www\.)?deezer\.com\/(?:[a-z]{2}\/)?(playlist|album|track)\/(\d+)/i;
+const TIDAL_RE = /https?:\/\/(?:listen\.)?tidal\.com\/(?:browse\/)?(playlist|album|track)\/([A-Za-z0-9-]+)/i;
+
+export function detectTransferInput(raw: string): MultiPlatformSource {
+  const trimmed = raw.trim();
+  if (parseSpotifyUrl(trimmed)) {
+    return { platform: "spotify", url: trimmed };
+  }
+  const ytMatch = trimmed.match(YT_LIST_RE);
+  if (ytMatch?.[1]) {
+    return { platform: "youtube", listId: ytMatch[1], url: trimmed };
+  }
+  const appleMatch = trimmed.match(APPLE_MUSIC_RE);
+  if (appleMatch?.[1] && appleMatch[2] && appleMatch[3]) {
+    return {
+      platform: "apple_music",
+      country: appleMatch[1].toLowerCase(),
+      kind: appleMatch[2].toLowerCase() as "playlist" | "album",
+      id: appleMatch[3],
+      url: trimmed,
+    };
+  }
+  const deezerMatch = trimmed.match(DEEZER_RE);
+  if (deezerMatch?.[1] && deezerMatch[2]) {
+    return {
+      platform: "deezer",
+      kind: deezerMatch[1].toLowerCase() as "playlist" | "album" | "track",
+      id: deezerMatch[2],
+      url: trimmed,
+    };
+  }
+  const tidalMatch = trimmed.match(TIDAL_RE);
+  if (tidalMatch?.[1] && tidalMatch[2]) {
+    return {
+      platform: "tidal",
+      kind: tidalMatch[1].toLowerCase() as "playlist" | "album" | "track",
+      id: tidalMatch[2],
+      url: trimmed,
+    };
+  }
+  if (SOUNDCLOUD_SET_RE.test(trimmed)) {
+    return { platform: "soundcloud", url: trimmed };
+  }
+  return { platform: "text", text: trimmed };
+}
+
+export function parseM3uOrTextTracklist(rawText: string, fallbackName = "Lista importada"): {
+  name: string;
+  items: SpotifyTrackInput[];
+} {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { name: fallbackName, items: [] };
+
+  // JSON array support (e.g. Soundiiz/TuneMyMusic JSON export)
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const rows = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object" && Array.isArray((parsed as { tracks?: unknown }).tracks)
+          ? (parsed as { tracks: unknown[] }).tracks
+          : [];
+      const jsonItems: SpotifyTrackInput[] = [];
+      for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const r = row as Record<string, unknown>;
+        const title = String(r.title ?? r.name ?? r.track ?? "").trim();
+        const artist = String(r.artist ?? r.artists ?? r.author ?? "").trim();
+        const dur = Number(r.durationSec ?? r.duration ?? 0);
+        if (title) {
+          jsonItems.push({
+            title: title.slice(0, 180),
+            artist: artist.slice(0, 180),
+            ...(Number.isFinite(dur) && dur > 0 ? { durationSec: Math.round(dur > 2000 ? dur / 1000 : dur) } : {}),
+          });
+        }
+      }
+      if (jsonItems.length > 0) {
+        const listName =
+          !Array.isArray(parsed) && parsed && typeof parsed === "object" && typeof (parsed as { name?: unknown }).name === "string"
+            ? (parsed as { name: string }).name.trim().slice(0, 60)
+            : fallbackName;
+        return { name: listName || fallbackName, items: jsonItems.slice(0, 500) };
+      }
+    } catch {
+      /* fall through to text/CSV/M3U parser */
+    }
+  }
+
+  const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const items: SpotifyTrackInput[] = [];
+  let playlistName = fallbackName;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (line.startsWith("#PLAYLIST:")) {
+      const candidateName = line.slice(10).trim().slice(0, 60);
+      if (candidateName) playlistName = candidateName;
+      continue;
+    }
+    if (line.startsWith("#EXTINF:")) {
+      const commaIdx = line.indexOf(",");
+      const rawMeta = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : "";
+      const durPart = Number(line.slice(8, commaIdx >= 0 ? commaIdx : undefined).trim());
+      if (rawMeta) {
+        const dashSplit = rawMeta.split(/\s+[-–—]\s+/);
+        if (dashSplit.length >= 2) {
+          items.push({
+            artist: dashSplit[0]!.trim().slice(0, 180),
+            title: dashSplit.slice(1).join(" - ").trim().slice(0, 180),
+            ...(Number.isFinite(durPart) && durPart > 0 ? { durationSec: Math.round(durPart) } : {}),
+          });
+        } else {
+          items.push({
+            title: rawMeta.slice(0, 180),
+            artist: "",
+            ...(Number.isFinite(durPart) && durPart > 0 ? { durationSec: Math.round(durPart) } : {}),
+          });
+        }
+      }
+      continue;
+    }
+    if (line.startsWith("#")) continue;
+    // Skip file paths immediately following #EXTINF when we already added it
+    if (/\.(mp3|m4a|flac|wav|ogg|aac|opus)$/i.test(line) || /^[A-Za-z]:\\/.test(line) || line.startsWith("/")) {
+      continue;
+    }
+
+    // CSV header detection
+    if (i === 0 && /^(title|track|nombre|cancion)[,;]\s*(artist|artista)/i.test(line)) {
+      continue;
+    }
+
+    // CSV "Title, Artist" or "Title;Artist"
+    const csvSep = line.includes(";") ? ";" : line.includes("\t") ? "\t" : null;
+    if (csvSep) {
+      const cols = line.split(csvSep).map((c) => c.replace(/^["']|["']$/g, "").trim());
+      if (cols[0]) {
+        items.push({ title: cols[0].slice(0, 180), artist: (cols[1] ?? "").slice(0, 180) });
+        continue;
+      }
+    }
+
+    const cleaned = line.replace(/^\d+[.)]\s+/, "").trim();
+    const dashParts = cleaned.split(/\s+[-–—]\s+/);
+    if (dashParts.length >= 2) {
+      items.push({
+        artist: dashParts[0]!.trim().slice(0, 180),
+        title: dashParts.slice(1).join(" - ").trim().slice(0, 180),
+      });
+      continue;
+    }
+
+    const byParts = cleaned.split(/\s+(?:by|de)\s+/i);
+    if (byParts.length === 2 && byParts[0] && byParts[1]) {
+      items.push({
+        title: byParts[0].trim().slice(0, 180),
+        artist: byParts[1].trim().slice(0, 180),
+      });
+      continue;
+    }
+
+    if (cleaned.length >= 2 && !/^https?:\/\//i.test(cleaned)) {
+      items.push({ title: cleaned.slice(0, 180), artist: "" });
+    }
+  }
+
+  return { name: playlistName, items: items.slice(0, 500) };
+}
+
+export function parseYouTubePlaylistHtml(html: string): { name: string; items: SpotifyTrackInput[] } {
+  const match = html.match(/var ytInitialData = (\{[\s\S]*?\});<\/script>/);
+  if (!match?.[1]) return { name: "Playlist de YouTube", items: [] };
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(match[1]) as Record<string, unknown>;
+  } catch {
+    return { name: "Playlist de YouTube", items: [] };
+  }
+
+  const metadata = data.metadata as { playlistMetadataRenderer?: { title?: string } } | undefined;
+  const header = data.header as { playlistHeaderRenderer?: { title?: { simpleText?: string; runs?: unknown } } } | undefined;
+  const name =
+    metadata?.playlistMetadataRenderer?.title ||
+    header?.playlistHeaderRenderer?.title?.simpleText ||
+    readRunsText(header?.playlistHeaderRenderer?.title?.runs) ||
+    "Playlist de YouTube";
+
+  const items: SpotifyTrackInput[] = [];
+  const stack: unknown[] = [data];
+  while (stack.length > 0 && items.length < 500) {
+    const node = stack.pop();
+    if (!node || typeof node !== "object") continue;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) stack.push(node[i]);
+      continue;
+    }
+    const obj = node as Record<string, unknown>;
+    const pvr = obj.playlistVideoRenderer as
+      | {
+          title?: { runs?: unknown; simpleText?: string };
+          shortBylineText?: { runs?: unknown };
+          lengthSeconds?: string;
+        }
+      | undefined;
+    if (pvr) {
+      const rawTitle = (readRunsText(pvr.title?.runs) || pvr.title?.simpleText || "").trim();
+      const rawAuthor = readRunsText(pvr.shortBylineText?.runs).trim();
+      const dur = Number(pvr.lengthSeconds ?? 0);
+      if (rawTitle && !/^(deleted|private)\s+video$/i.test(rawTitle)) {
+        const credit = splitCredit(rawTitle, rawAuthor);
+        items.push({
+          title: credit.title,
+          artist: credit.artist === "YouTube" ? "" : credit.artist,
+          ...(Number.isFinite(dur) && dur > 0 ? { durationSec: Math.round(dur) } : {}),
+        });
+      }
+      continue;
+    }
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === "object") stack.push(val);
+    }
+  }
+
+  return { name: name.trim().slice(0, 60) || "Playlist de YouTube", items };
+}
+
+export function parseAppleMusicHtml(html: string): { name: string; items: SpotifyTrackInput[] } {
+  const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+  let name = (titleMatch?.[1] ?? "Apple Music").replace(/\s+[-–—]\s+Apple Music.*$/i, "").trim().slice(0, 60);
+  const items: SpotifyTrackInput[] = [];
+
+  const jsonLdMatches = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const m of jsonLdMatches) {
+    try {
+      const doc = JSON.parse(m[1] ?? "{}") as {
+        name?: string;
+        tracks?: Array<{ name?: string; byArtist?: { name?: string } | Array<{ name?: string }>; duration?: string }>;
+        track?: Array<{ name?: string; byArtist?: { name?: string } | Array<{ name?: string }>; duration?: string }>;
+      };
+      if (typeof doc.name === "string" && doc.name.trim()) {
+        name = doc.name.trim().slice(0, 60);
+      }
+      const tracks = doc.tracks ?? doc.track ?? [];
+      for (const t of tracks) {
+        if (!t?.name) continue;
+        const artistRaw = Array.isArray(t.byArtist) ? t.byArtist[0]?.name : t.byArtist?.name;
+        let durationSec: number | undefined;
+        const isoDur = typeof t.duration === "string" ? t.duration.match(/PT(?:(\d+)M)?(?:(\d+)S)?/i) : null;
+        if (isoDur) {
+          durationSec = Number(isoDur[1] ?? 0) * 60 + Number(isoDur[2] ?? 0);
+        }
+        items.push({
+          title: t.name.trim(),
+          artist: (artistRaw ?? "").trim(),
+          ...(durationSec && durationSec > 0 ? { durationSec } : {}),
+        });
+      }
+    } catch {
+      /* ignore malformed json-ld */
+    }
+  }
+
+  if (items.length === 0) {
+    const serialized = html.match(/<script[^>]*id=["']serialized-server-data["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (serialized?.[1]) {
+      try {
+        const parsed = JSON.parse(serialized[1]) as unknown;
+        const stack: unknown[] = [parsed];
+        while (stack.length > 0 && items.length < 300) {
+          const node = stack.pop();
+          if (!node || typeof node !== "object") continue;
+          if (Array.isArray(node)) {
+            for (let i = node.length - 1; i >= 0; i -= 1) stack.push(node[i]);
+            continue;
+          }
+          const obj = node as Record<string, unknown>;
+          if (typeof obj.title === "string" && typeof obj.artistName === "string") {
+            const ms = typeof obj.duration === "number" ? obj.duration : 0;
+            items.push({
+              title: obj.title.trim(),
+              artist: obj.artistName.trim(),
+              ...(ms > 1000 ? { durationSec: Math.round(ms / 1000) } : {}),
+            });
+            continue;
+          }
+          for (const val of Object.values(obj)) {
+            if (val && typeof val === "object") stack.push(val);
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  return { name: name || "Apple Music", items };
+}
+
+export function parseSoundCloudPlaylistHtml(html: string): { name: string; items: SpotifyTrackInput[] } {
+  const hydrationMatch = html.match(/window\.__sc_hydration\s*=\s*(\[[\s\S]*?\]);<\/script>/);
+  let name = "Playlist de SoundCloud";
+  const items: SpotifyTrackInput[] = [];
+  if (!hydrationMatch?.[1]) return { name, items };
+  try {
+    const entries = JSON.parse(hydrationMatch[1]) as Array<{ hydratable?: string; data?: Record<string, unknown> }>;
+    for (const entry of entries) {
+      if (entry.hydratable === "playlist" && entry.data) {
+        if (typeof entry.data.title === "string" && entry.data.title.trim()) {
+          name = entry.data.title.trim().slice(0, 60);
+        }
+        const tracks = Array.isArray(entry.data.tracks) ? entry.data.tracks : [];
+        for (const t of tracks) {
+          if (!t || typeof t !== "object") continue;
+          const row = t as { title?: string; duration?: number; user?: { username?: string } };
+          if (!row.title) continue;
+          const credit = splitCredit(row.title, row.user?.username ?? "");
+          items.push({
+            title: credit.title,
+            artist: credit.artist === "YouTube" ? "" : credit.artist,
+            ...(typeof row.duration === "number" && row.duration > 1000
+              ? { durationSec: Math.round(row.duration / 1000) }
+              : {}),
+          });
+        }
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { name, items };
+}
+
+export function parseLrcTimestampLines(lrcText: string): Array<{ timeMs: number; text: string }> {
+  const lines = lrcText.split(/\r?\n/);
+  const parsed: Array<{ timeMs: number; text: string }> = [];
+  const timeTagRe = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+
+  for (const rawLine of lines) {
+    const matches = Array.from(rawLine.matchAll(timeTagRe));
+    if (matches.length === 0) continue;
+    const text = rawLine.replace(timeTagRe, "").trim();
+    if (!text) continue;
+    for (const m of matches) {
+      const mins = Number(m[1] ?? 0);
+      const secs = Number(m[2] ?? 0);
+      const fracRaw = m[3] ?? "0";
+      const fracMs = fracRaw.length === 3 ? Number(fracRaw) : fracRaw.length === 2 ? Number(fracRaw) * 10 : Number(fracRaw) * 100;
+      const timeMs = mins * 60_000 + secs * 1000 + fracMs;
+      if (Number.isFinite(timeMs)) {
+        parsed.push({ timeMs, text });
+      }
+    }
+  }
+
+  parsed.sort((a, b) => a.timeMs - b.timeMs);
+  return parsed;
+}
+
+
 

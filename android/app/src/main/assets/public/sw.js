@@ -87,7 +87,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": "f44aa635824b24924888b91fa99542e6"
   }, {
     "url": "index.html",
-    "revision": "b593844fcd819f095782bf04fd9af6ee"
+    "revision": "dfda6132cc96056c98107d7ce2b33088"
   }, {
     "url": "favicon.png",
     "revision": "0a78d0a8fcd6874e681a57079834c859"
@@ -110,13 +110,43 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "url": "fonts/outfit-400.woff2",
     "revision": "23191c444b9e40528bdfc989d29560ea"
   }, {
+    "url": "badges/wave.png",
+    "revision": "5890a56f88dc693397f1f5c129f4eeb8"
+  }, {
+    "url": "badges/vinyl.png",
+    "revision": "9e6b0c4d7a3e3ea3d0f568082ceaf496"
+  }, {
+    "url": "badges/smilering.png",
+    "revision": "aa1ee86b9134ba1ab88a96cec66e5b5e"
+  }, {
+    "url": "badges/official.png",
+    "revision": "f3f644678c2c15879b9fcee494248eb1"
+  }, {
+    "url": "badges/lyrics.png",
+    "revision": "df22cd37f1f111de884fb3ff8af0432a"
+  }, {
+    "url": "badges/kawarp.png",
+    "revision": "7639c3d1e8e430086dc66525273b16ff"
+  }, {
+    "url": "badges/gear.png",
+    "revision": "440e7dcf56d6d0595e84bfc90cb8ed81"
+  }, {
+    "url": "badges/fluent.png",
+    "revision": "37b235fafd82ba82e5637ced085d8996"
+  }, {
+    "url": "badges/duet.png",
+    "revision": "193011b199321519037d01810d3be45d"
+  }, {
+    "url": "badges/classic.png",
+    "revision": "e3e62254f606a27be05859b2582677ae"
+  }, {
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/index-CVHQvsM_.js",
+    "url": "assets/index-yLLy_Y7e.css",
     "revision": null
   }, {
-    "url": "assets/index-CEwGFeTG.css",
+    "url": "assets/index-BhimH9E6.js",
     "revision": null
   }, {
     "url": "assets/aistudio/image_fbbad367.png",
