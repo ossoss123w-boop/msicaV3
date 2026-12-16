@@ -1,0 +1,216 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile for BY MONTA account sync.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Google account display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Verified account email stored strictly in private owner document."
+        },
+        "photoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Profile avatar URL."
+        },
+        "accountName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Custom display name shown in BY MONTA and Jam rooms."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "photoURL",
+        "accountName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "Cloud-synced user playlist belonging to a single owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Playlist identifier matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Playlist title."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether playlist is pinned in sidebar."
+        },
+        "trackIds": {
+          "type": "array",
+          "description": "Bounded list (max 200) of track ID strings (each <= 128 chars)."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Bounded list (max 200) of compact track snapshots (id, title, artist, duration, engine, artworkUrl, streamUrl)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "pinned",
+        "trackIds",
+        "tracks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HistoryEntry": {
+      "title": "HistoryEntry",
+      "description": "Recent track play entry synced to the user account history.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Original playable track ID (e.g. YouTube ID, sc:id, audius:id)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Track artist."
+        },
+        "duration": {
+          "type": "number",
+          "description": "Track duration in seconds (0..36000)."
+        },
+        "engine": {
+          "type": "string",
+          "enum": ["youtube", "stream", "local"],
+          "maxLength": 16,
+          "description": "Playback engine identifier."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Track artwork URL or empty string."
+        },
+        "streamUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "External stream URL or empty string."
+        },
+        "playedAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds of latest playback."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "trackId",
+        "title",
+        "artist",
+        "duration",
+        "engine",
+        "artworkUrl",
+        "streamUrl",
+        "playedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile isolated per authenticated UID."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/UserPlaylist" },
+      "description": "User-owned playlists subcollection synced across sessions."
+    },
+    "/users/{userId}/history/{entryId}": {
+      "schema": { "$ref": "#/entities/HistoryEntry" },
+      "description": "User-owned recent listening history entries (latest played songs)."
+    }
+  }
+}

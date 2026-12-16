@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://msicav3.ossoss123w.workers.dev/sitemap.xml
