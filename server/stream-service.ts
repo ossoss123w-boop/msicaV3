@@ -896,116 +896,97 @@ export async function resolveBestNativeStream(input: {
     return { url: null, kind: null, source: "none" };
   }
 
-  const ytLookupPromise = YT_ID_RE.test(id)
-    ? Promise.resolve(id)
+  const fallbackYtId = YT_ID_RE.test(id) ? id : undefined;
+
+  const saavnPromise: Promise<ResolvedNativeStream | null> = title
+    ? withSoftTimeout(findJioSaavnMatchTrack(title, artist, duration), 3200, null).then((hit) =>
+        hit
+          ? {
+              url: hit.directUrl ?? `/api/stream?saavn=${encodeURIComponent(hit.id)}`,
+              kind: "mp4",
+              source: "jiosaavn",
+              quality: hit.quality,
+              ...(fallbackYtId ? { fallbackYtId } : {}),
+            }
+          : null,
+      )
+    : Promise.resolve(null);
+
+  const ytPromise: Promise<ResolvedNativeStream | null> = fallbackYtId
+    ? withSoftTimeout(resolveYouTubeDirectAudio(fallbackYtId), 2000, null).then((ytRes) =>
+        ytRes
+          ? {
+              url: `/api/stream?yt=${encodeURIComponent(fallbackYtId)}`,
+              kind: "mp4",
+              source: "youtube_vr",
+              fallbackYtId,
+              quality: buildYoutubeQuality(ytRes.mimeType),
+            }
+          : null,
+      )
+    : Promise.resolve(null);
+
+  // Instant-start race: return immediately as soon as the fastest verified 320kbps AAC / native stream resolves
+  const fastHit = await new Promise<ResolvedNativeStream | null>((resolve) => {
+    let pending = 2;
+    let settled = false;
+    const onDone = (val: ResolvedNativeStream | null) => {
+      if (settled) return;
+      if (val) {
+        settled = true;
+        resolve(val);
+        return;
+      }
+      pending -= 1;
+      if (pending <= 0) {
+        settled = true;
+        resolve(null);
+      }
+    };
+    saavnPromise.then(onDone, () => onDone(null));
+    ytPromise.then(onDone, () => onDone(null));
+  });
+
+  if (fastHit) {
+    resolvedStreamCache.set(cacheKey, { at: Date.now(), value: fastHit });
+    return fastHit;
+  }
+
+  // Fallback race only if both fast paths missed
+  const ytLookupPromise = fallbackYtId
+    ? Promise.resolve(fallbackYtId)
     : prefer === "youtube" && title
       ? withSoftTimeout(findYouTubeMusicMatchId(title, artist, duration), 2200, null)
       : Promise.resolve(null);
 
-  const ytDirectPromise = ytLookupPromise.then((candId) =>
-    candId ? withSoftTimeout(resolveYouTubeDirectAudio(candId), 2600, null) : null,
-  );
-
-  // Run all native providers in parallel from t=0 (do not block on YouTube search)
-  const [ytCandidateId, ytRes, saavnRes, tidalRes, scRes, audRes] = await Promise.all([
+  const [ytCandidateId, tidalRes, scRes, audRes] = await Promise.all([
     ytLookupPromise,
-    ytDirectPromise,
-    title ? withSoftTimeout(findJioSaavnMatchTrack(title, artist, duration), 3800, null) : Promise.resolve(null),
-    title ? withSoftTimeout(findTidalMatchTrack(title, artist, duration), 2400, null) : Promise.resolve(null),
-    title ? withSoftTimeout(findSoundCloudMatchStream(title, artist, duration), 2500, null) : Promise.resolve(null),
-    title ? withSoftTimeout(findAudiusMatchStream(title, artist, duration), 2400, null) : Promise.resolve(null),
+    title ? withSoftTimeout(findTidalMatchTrack(title, artist, duration), 1800, null) : Promise.resolve(null),
+    title ? withSoftTimeout(findSoundCloudMatchStream(title, artist, duration), 2200, null) : Promise.resolve(null),
+    title ? withSoftTimeout(findAudiusMatchStream(title, artist, duration), 2200, null) : Promise.resolve(null),
   ]);
 
-  if (prefer === "youtube") {
-    if (ytRes && ytCandidateId) {
-      const hit: ResolvedNativeStream = {
-        url: `/api/stream?yt=${encodeURIComponent(ytCandidateId)}`,
-        kind: "mp4",
-        source: "youtube_vr",
-        fallbackYtId: ytCandidateId,
-        quality: buildYoutubeQuality(ytRes.mimeType),
-      };
-      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-      return hit;
-    }
-    if (tidalRes) {
-      const hit: ResolvedNativeStream = {
-        url: `/api/stream?tidal=${encodeURIComponent(tidalRes.idNum)}`,
-        kind: "stream",
-        source: "tidal",
-        quality: tidalRes.quality,
-        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
-      };
-      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-      return hit;
-    }
-    if (saavnRes) {
-      const hit: ResolvedNativeStream = {
-        url: saavnRes.directUrl ?? `/api/stream?saavn=${encodeURIComponent(saavnRes.id)}`,
-        kind: "mp4",
-        source: "jiosaavn",
-        quality: saavnRes.quality,
-        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
-      };
-      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-      return hit;
-    }
-    if (scRes) {
-      const hit: ResolvedNativeStream = {
-        url: scRes.url,
-        kind: scRes.kind,
-        source: "soundcloud",
-        quality: SOUNDCLOUD_QUALITY,
-        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
-      };
-      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-      return hit;
-    }
-  } else {
-    if (tidalRes) {
-      const hit: ResolvedNativeStream = {
-        url: `/api/stream?tidal=${encodeURIComponent(tidalRes.idNum)}`,
-        kind: "stream",
-        source: "tidal",
-        quality: tidalRes.quality,
-        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
-      };
-      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-      return hit;
-    }
-    if (saavnRes) {
-      const hit: ResolvedNativeStream = {
-        url: saavnRes.directUrl ?? `/api/stream?saavn=${encodeURIComponent(saavnRes.id)}`,
-        kind: "mp4",
-        source: "jiosaavn",
-        quality: saavnRes.quality,
-        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
-      };
-      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-      return hit;
-    }
-    if (scRes) {
-      const hit: ResolvedNativeStream = {
-        url: scRes.url,
-        kind: scRes.kind,
-        source: "soundcloud",
-        quality: SOUNDCLOUD_QUALITY,
-        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
-      };
-      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-      return hit;
-    }
-    if (ytRes && ytCandidateId) {
-      const hit: ResolvedNativeStream = {
-        url: `/api/stream?yt=${encodeURIComponent(ytCandidateId)}`,
-        kind: "mp4",
-        source: "youtube_vr",
-        fallbackYtId: ytCandidateId,
-        quality: buildYoutubeQuality(ytRes.mimeType),
-      };
-      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-      return hit;
-    }
+  if (tidalRes) {
+    const hit: ResolvedNativeStream = {
+      url: `/api/stream?tidal=${encodeURIComponent(tidalRes.idNum)}`,
+      kind: "stream",
+      source: "tidal",
+      quality: tidalRes.quality,
+      ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
+    };
+    resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+    return hit;
+  }
+  if (scRes) {
+    const hit: ResolvedNativeStream = {
+      url: scRes.url,
+      kind: scRes.kind,
+      source: "soundcloud",
+      quality: SOUNDCLOUD_QUALITY,
+      ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
+    };
+    resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+    return hit;
   }
 
   if (audRes) {

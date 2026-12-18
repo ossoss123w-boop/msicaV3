@@ -34,7 +34,12 @@ import {
   takeUniqueTracks,
   type SpotifyTrackInput,
 } from "./music-parsers.ts";
-import { searchAudiusTracks, searchSoundCloudTracks, resolveYouTubeDirectVideo } from "./stream-service.ts";
+import {
+  resolveBestNativeStream,
+  searchAudiusTracks,
+  searchSoundCloudTracks,
+  resolveYouTubeDirectVideo,
+} from "./stream-service.ts";
 import { searchJioSaavnTracks, searchTidalTracks } from "./convx-providers.ts";
 import {
   buildBroadVideoFallbackQuery,
@@ -80,6 +85,66 @@ async function readJson(url: string, signal: AbortSignal, init?: RequestInit) {
   return response.json();
 }
 
+const warmedTrackIds = new Set<string>();
+
+function warmTracksInBackground(tracks: Track[], preferSource: PreferredAudioSource = "youtube") {
+  const pending = tracks
+    .filter((t) => !t.streamUrl?.startsWith("https://") && !warmedTrackIds.has(t.id))
+    .slice(0, 10);
+  if (pending.length === 0) return;
+  for (const t of pending) warmedTrackIds.add(t.id);
+  if (warmedTrackIds.size > 500) warmedTrackIds.clear();
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(3, pending.length) }, async () => {
+    while (cursor < pending.length) {
+      const track = pending[cursor++];
+      if (!track) continue;
+      await resolveBestNativeStream({
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        duration: track.duration || undefined,
+        prefer: preferSource,
+      }).catch(() => undefined);
+    }
+  });
+  void Promise.all(workers);
+}
+
+const softRace = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+  Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
+
+async function attachDirectStreams(
+  tracks: Track[],
+  preferSource: PreferredAudioSource = "youtube",
+  maxCount = 6,
+  timeoutMs = 1600,
+): Promise<Track[]> {
+  const head = tracks.slice(0, maxCount);
+  const resolved = await Promise.all(
+    head.map(async (track) => {
+      if (track.streamUrl?.startsWith("https://")) return track;
+      const hit = await softRace(
+        resolveBestNativeStream({
+          id: track.id,
+          title: track.title,
+          artist: track.artist,
+          duration: track.duration || undefined,
+          prefer: preferSource,
+        }).catch(() => null),
+        timeoutMs,
+        null,
+      );
+      if (hit?.url && hit.url.startsWith("https://") && hit.kind !== "hls") {
+        warmedTrackIds.add(track.id);
+        return { ...track, streamUrl: hit.url };
+      }
+      return track;
+    }),
+  );
+  return [...resolved, ...tracks.slice(maxCount)];
+}
+
 export async function fetchDiscoverTracks(preferSource: PreferredAudioSource = "youtube"): Promise<Track[]> {
   const cached = trendingCacheBySource.get(preferSource);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
@@ -112,9 +177,11 @@ export async function fetchDiscoverTracks(preferSource: PreferredAudioSource = "
         if (scPool2[i]) mixed.push(scPool2[i]!);
       }
     }
-    const tracks = takeUniqueTracks(mixed, 18);
-    if (tracks.length > 0) {
+    const rawTracks = takeUniqueTracks(mixed, 18);
+    if (rawTracks.length > 0) {
+      const tracks = await attachDirectStreams(rawTracks, preferSource, 8, 1600);
       trendingCacheBySource.set(preferSource, { at: Date.now(), tracks });
+      warmTracksInBackground(tracks, preferSource);
       return tracks;
     }
   } catch {
@@ -858,12 +925,17 @@ export async function fetchExploreCatalog(): Promise<ExploreData> {
       searchSoundCloudTracks("Quevedo Morad Saiko Bad Bunny Beny Jr", 14),
       searchYouTubeMusic("Global top hits Billie Eilish The Weeknd Sabrina Carpenter", true),
     ]);
-    const data: ExploreData = {
-      newReleases: takeUniqueTracks(newReleasesRaw, 14).length ? takeUniqueTracks(newReleasesRaw, 14) : TRACKS.slice(0, 12),
-      topSpain: takeUniqueTracks(topSpainRaw, 14).length ? takeUniqueTracks(topSpainRaw, 14) : TRACKS.slice(32, 42),
-      topGlobal: takeUniqueTracks(topGlobalRaw, 14).length ? takeUniqueTracks(topGlobalRaw, 14) : TRACKS.slice(12, 24),
-    };
+    const nrList = takeUniqueTracks(newReleasesRaw, 14);
+    const tsList = takeUniqueTracks(topSpainRaw, 14);
+    const tgList = takeUniqueTracks(topGlobalRaw, 14);
+    const [newReleases, topSpain, topGlobal] = await Promise.all([
+      nrList.length ? attachDirectStreams(nrList, "youtube", 4, 1600) : Promise.resolve(TRACKS.slice(0, 12)),
+      tsList.length ? attachDirectStreams(tsList, "soundcloud", 4, 1600) : Promise.resolve(TRACKS.slice(32, 42)),
+      tgList.length ? attachDirectStreams(tgList, "youtube", 4, 1600) : Promise.resolve(TRACKS.slice(12, 24)),
+    ]);
+    const data: ExploreData = { newReleases, topSpain, topGlobal };
     exploreCache = { at: Date.now(), data };
+    warmTracksInBackground([...data.newReleases.slice(4, 8), ...data.topSpain.slice(4, 8), ...data.topGlobal.slice(4, 8)]);
     return data;
   } catch {
     return {

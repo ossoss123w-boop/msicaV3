@@ -1,6 +1,6 @@
 import { ListMusic, Pause, Play, Shuffle, Trash2 } from "lucide-react";
 import { artwork, formatTime, onArtworkError } from "@/lib/media";
-import { clearUpcomingQueue, playIndex, shuffleUpcomingQueue, togglePlay } from "@/lib/playback";
+import { clearUpcomingQueue, playIndex, shuffleUpcomingQueue, togglePlay, warmTrackStream } from "@/lib/playback";
 import { useCurrentTrack, usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
 import { getThemePreset } from "@/lib/ytm-themes";
@@ -108,6 +108,12 @@ export function RightQueueRail() {
                 key={`${item.id}-${idx}`}
                 type="button"
                 className={`rqr-row ${active ? "is-active" : ""}`}
+                onPointerEnter={() => {
+                  if (!active) warmTrackStream(item);
+                }}
+                onPointerDown={() => {
+                  if (!active) warmTrackStream(item);
+                }}
                 onClick={() => void playIndex(idx)}
               >
                 <img

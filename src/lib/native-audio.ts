@@ -145,44 +145,46 @@ function getPrimeWavUrl(): string {
   return primeUrl;
 }
 
-export function ensureNativeAudio(): HTMLAudioElement {
-  if (audioEl) return audioEl;
-  const el = document.createElement("audio");
-  el.id = "bymonta-native-audio";
-  el.preload = "auto";
-  el.setAttribute("playsinline", "true");
-  el.setAttribute("webkit-playsinline", "true");
-  el.style.display = "none";
-  document.body.appendChild(el);
+const boundPrimaryEls = new WeakSet<HTMLAudioElement>();
+
+function bindPrimaryListeners(el: HTMLAudioElement) {
+  if (boundPrimaryEls.has(el)) return;
+  boundPrimaryEls.add(el);
 
   el.addEventListener("play", () => {
+    if (audioEl !== el) return;
     audioUnlocked = true;
     clearStallTimer();
     if (isPriming) return;
     hooks.onPlay();
   });
   el.addEventListener("playing", () => {
+    if (audioEl !== el) return;
     clearStallTimer();
     if (isPriming) return;
     hooks.onPlaying?.();
   });
   el.addEventListener("pause", () => {
+    if (audioEl !== el) return;
     clearStallTimer();
     if (isPriming || isSwitchingSource) return;
     if (!el.ended) hooks.onPause();
   });
   el.addEventListener("ended", () => {
+    if (audioEl !== el) return;
     clearStallTimer();
     if (isPriming) return;
     hooks.onEnded();
   });
   el.addEventListener("seeked", () => {
+    if (audioEl !== el) return;
     if (isPriming || pendingStartSeek === null) return;
     if (Math.abs((el.currentTime || 0) - pendingStartSeek) <= 1.5) {
       pendingStartSeek = null;
     }
   });
   el.addEventListener("timeupdate", () => {
+    if (audioEl !== el) return;
     clearStallTimer();
     if (isPriming) return;
     if (pendingStartSeek !== null) {
@@ -203,6 +205,7 @@ export function ensureNativeAudio(): HTMLAudioElement {
     hooks.onTimeUpdate(el.currentTime || 0, Number.isFinite(el.duration) ? el.duration : 0);
   });
   el.addEventListener("loadedmetadata", () => {
+    if (audioEl !== el) return;
     if (isPriming) return;
     if (pendingStartSeek !== null) {
       const target = pendingStartSeek;
@@ -220,10 +223,11 @@ export function ensureNativeAudio(): HTMLAudioElement {
     hooks.onTimeUpdate(el.currentTime || 0, Number.isFinite(el.duration) ? el.duration : 0);
   });
   const scheduleStallKick = () => {
+    if (audioEl !== el) return;
     if (isPriming || typeof window === "undefined") return;
     clearStallTimer();
     stallTimer = window.setTimeout(() => {
-      if (isPriming) return;
+      if (audioEl !== el || isPriming) return;
       if (hlsInstance) {
         try {
           hlsInstance.startLoad();
@@ -237,13 +241,26 @@ export function ensureNativeAudio(): HTMLAudioElement {
   el.addEventListener("stalled", scheduleStallKick);
   el.addEventListener("waiting", scheduleStallKick);
   el.addEventListener("error", () => {
+    if (audioEl !== el) return;
     clearStallTimer();
     isSwitchingSource = false;
     if (isPriming) return;
     hooks.onError("No se pudo reproducir esta pista de audio.");
   });
+}
 
+export function ensureNativeAudio(): HTMLAudioElement {
+  ensureAudioCdnPreconnect();
+  if (audioEl) return audioEl;
+  const el = document.createElement("audio");
+  el.id = "bymonta-native-audio";
+  el.preload = "auto";
+  el.setAttribute("playsinline", "true");
+  el.setAttribute("webkit-playsinline", "true");
+  el.style.display = "none";
+  document.body.appendChild(el);
   audioEl = el;
+  bindPrimaryListeners(el);
   return el;
 }
 
@@ -382,6 +399,61 @@ export async function loadAndPlayNativeAudio(
       pendingStartSeek = null;
     }
     await el.play();
+    return;
+  }
+
+  // Dual-element ping-pong swap: promote already-buffered preloadEl for 0ms start
+  const isIOSDevice = typeof navigator !== "undefined" && /iP(hone|ad|od)/i.test(navigator.userAgent);
+  if (
+    !dspAttached &&
+    !isIOSDevice &&
+    !(typeof document !== "undefined" && document.hidden) &&
+    !isHlsStream(url, kind) &&
+    preloadEl &&
+    preloadedUrl === url &&
+    preloadEl.readyState >= 2
+  ) {
+    const oldEl = el;
+    const nextEl = preloadEl;
+    const savedVol = oldEl.volume;
+    const savedMuted = oldEl.muted;
+    const savedRate = oldEl.playbackRate || 1;
+    destroyHls();
+    isSwitchingSource = true;
+    nextEl.muted = savedMuted;
+    nextEl.volume = savedVol;
+    nextEl.defaultPlaybackRate = savedRate;
+    nextEl.playbackRate = savedRate;
+    if (pendingStartSeek !== null) {
+      const dur = Number.isFinite(nextEl.duration) && nextEl.duration > 0 ? nextEl.duration : 0;
+      const clamped = dur > 1 ? Math.min(pendingStartSeek, Math.max(0, dur - 0.5)) : pendingStartSeek;
+      try {
+        nextEl.currentTime = clamped;
+      } catch {
+        /* wait for seekable */
+      }
+      pendingStartSeek = null;
+    }
+    audioEl = nextEl;
+    nextEl.id = "bymonta-native-audio";
+    bindPrimaryListeners(nextEl);
+    oldEl.id = "bymonta-preload-audio";
+    preloadEl = oldEl;
+    preloadedUrl = null;
+    loadedUrl = url;
+    loadedKind = kind;
+    isSwitchingSource = false;
+    const playPromise = nextEl.play();
+    try {
+      oldEl.pause();
+      oldEl.muted = true;
+      oldEl.removeAttribute("src");
+      oldEl.load();
+    } catch {
+      /* ignore */
+    }
+    await playPromise;
+    audioUnlocked = true;
     return;
   }
 
@@ -540,6 +612,57 @@ export function tryAttachAudioDspIfSafe(url?: string): boolean {
   }
   dspAttached = audioDsp.attach(audioEl);
   return dspAttached;
+}
+
+let preloadEl: HTMLAudioElement | null = null;
+let preloadedUrl: string | null = null;
+let preconnectAdded = false;
+
+export function ensureAudioCdnPreconnect() {
+  if (preconnectAdded || typeof document === "undefined") return;
+  preconnectAdded = true;
+  for (const href of ["https://aac.saavncdn.com", "https://jiosaavn-api-privatecvc2.vercel.app"]) {
+    try {
+      const link = document.createElement("link");
+      link.rel = "preconnect";
+      link.href = href;
+      link.crossOrigin = "anonymous";
+      document.head.appendChild(link);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * Warms the browser HTTP cache and decoder with the opening bytes of the next
+ * direct MP4/MP3 track without disturbing the active background audio element.
+ */
+export function preloadNativeAudioStream(url: string, kind: ResolvedStreamKind = "stream") {
+  if (typeof document === "undefined" || !url || isHlsStream(url, kind)) return;
+  if (url === loadedUrl || url === preloadedUrl) return;
+  ensureAudioCdnPreconnect();
+  try {
+    if (!preloadEl) {
+      preloadEl = document.createElement("audio");
+      preloadEl.id = "bymonta-preload-audio";
+      preloadEl.preload = "auto";
+      preloadEl.muted = true;
+      preloadEl.setAttribute("playsinline", "true");
+      preloadEl.setAttribute("webkit-playsinline", "true");
+      preloadEl.style.display = "none";
+      document.body.appendChild(preloadEl);
+    }
+    const allowCors = !url.includes("sc=") && canAttachWebAudioForUrl(url);
+    if (allowCors) preloadEl.crossOrigin = "anonymous";
+    else preloadEl.removeAttribute("crossorigin");
+    preloadedUrl = url;
+    preloadEl.muted = true;
+    preloadEl.src = url;
+    preloadEl.load();
+  } catch {
+    /* ignore preload failures */
+  }
 }
 
 /**
@@ -726,6 +849,8 @@ export function promoteIncomingAudio(): boolean {
     }
   }
   audioEl = el;
+  el.id = "bymonta-native-audio";
+  bindPrimaryListeners(el);
   incomingEl = null;
   incomingUrl = null;
   incomingKind = null;

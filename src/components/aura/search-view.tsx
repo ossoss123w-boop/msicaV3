@@ -3,7 +3,7 @@ import { Disc3, Play, Search, User } from "lucide-react";
 import { searchTracksApi } from "@/lib/api";
 import { PLAYLISTS, tracksFrom } from "@/lib/catalog";
 import { artwork, formatTime, onArtworkError } from "@/lib/media";
-import { playTrack } from "@/lib/playback";
+import { playTrack, warmTrackStream } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
 import type { SearchResponse, SearchScope, Track } from "@/lib/types";
@@ -187,6 +187,8 @@ export function SearchView() {
             <button
               type="button"
               className="flex items-center gap-4 text-left min-w-0 flex-1"
+              onPointerEnter={() => warmTrackStream(topResult)}
+              onPointerDown={() => warmTrackStream(topResult)}
               onClick={() => void playTrack(topResult, filteredTracks)}
             >
               <img
@@ -329,6 +331,8 @@ export function SearchView() {
                   <button
                     type="button"
                     className="result-row bare"
+                    onPointerEnter={() => warmTrackStream(track)}
+                    onPointerDown={() => warmTrackStream(track)}
                     onClick={() => void playTrack(track, filteredTracks)}
                   >
                     <img

@@ -1,6 +1,6 @@
 import { Heart, ListPlus, Pause, Play, ThumbsDown } from "lucide-react";
 import { artwork, onArtworkError } from "@/lib/media";
-import { addToQueueNext, playTrack, togglePlay } from "@/lib/playback";
+import { addToQueueNext, playTrack, togglePlay, warmTrackStream } from "@/lib/playback";
 import { usePlayer } from "@/lib/player";
 import { usePrefs } from "@/lib/prefs";
 import type { Track } from "@/lib/types";
@@ -26,6 +26,12 @@ export function TrackCard({ track, queue }: { track: Track; queue: Track[] }) {
         type="button"
         className="w-full text-left flex flex-col gap-2.5 bg-transparent border-0 p-0"
         aria-label={`${live ? "Pausar" : "Reproducir"} ${track.title} de ${track.artist}`}
+        onPointerEnter={() => {
+          if (!isCurrent) warmTrackStream(track);
+        }}
+        onPointerDown={() => {
+          if (!isCurrent) warmTrackStream(track);
+        }}
         onClick={() => {
           if (isCurrent) void togglePlay();
           else void playTrack(track, queue);

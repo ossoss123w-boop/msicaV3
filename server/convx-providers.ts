@@ -349,16 +349,21 @@ type TidalTrackRow = {
   album?: { title?: unknown; cover?: unknown };
 };
 
+let tidalNodesDownUntil = 0;
+const TIDAL_COOLDOWN_MS = 5 * 60 * 1000;
+
 export async function searchTidalTracks(query: string, limit = 10): Promise<Track[]> {
   const q = query.trim();
-  if (!q) return [];
+  if (!q || Date.now() < tidalNodesDownUntil) return [];
+  let reachable = false;
   for (const node of TIDAL_HIFI_NODES) {
     try {
       const res = await fetchWithTimeout(
         `${node}/search/?s=${encodeURIComponent(q)}`,
         { headers: { accept: "application/json", "user-agent": BROWSER_UA } },
-        2400,
+        1400,
       );
+      reachable = true;
       if (!res.ok) continue;
       const body = (await res.json()) as { data?: { items?: TidalTrackRow[] }; items?: TidalTrackRow[] };
       const rows = Array.isArray(body.data?.items)
@@ -396,6 +401,9 @@ export async function searchTidalTracks(query: string, limit = 10): Promise<Trac
     } catch {
       /* try next Tidal node */
     }
+  }
+  if (!reachable) {
+    tidalNodesDownUntil = Date.now() + TIDAL_COOLDOWN_MS;
   }
   return [];
 }
@@ -599,7 +607,7 @@ function mapSaavnProxyRow(row: SaavnProxySongRow): (Track & { decryptedUrl: stri
     artist,
     duration,
     engine: "stream",
-    streamUrl: `/api/stream?saavn=${encodeURIComponent(id)}`,
+    streamUrl: mediaUrl,
     ...(rawAlbum ? { album: rawAlbum } : {}),
     ...(rawImg ? { artworkUrl: rawImg } : {}),
     ...(row.explicitContent === true || row.explicitContent === 1 || row.explicitContent === "1"
@@ -690,7 +698,7 @@ export async function searchJioSaavnTracks(query: string, limit = 10): Promise<A
         artist: rawArtist,
         duration,
         engine: "stream",
-        streamUrl: `/api/stream?saavn=${encodeURIComponent(id)}`,
+        streamUrl: decryptedUrl,
         ...(rawAlbum ? { album: rawAlbum } : {}),
         ...(rawImg ? { artworkUrl: rawImg } : {}),
         ...(row.explicit_content === "1" ? { explicit: true } : {}),

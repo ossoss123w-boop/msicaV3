@@ -20,6 +20,7 @@ import {
   pauseNativeAudio,
   pauseNativeAudioWithFade,
   playNativeAudio,
+  preloadNativeAudioStream,
   prepareCrossfadeTrack,
   primeNativeAudio,
   promoteIncomingAudio,
@@ -333,6 +334,24 @@ function primeIfNeeded(track: Track | null) {
   primeNativeAudio();
 }
 
+export function warmTrackStream(track: Track | null | undefined) {
+  if (!track || typeof window === "undefined") return;
+  if (track.engine === "local" || track.id.startsWith("local:")) return;
+  if (usePrefs.getState().offlineTrackIds.includes(track.id)) return;
+  if (track.streamUrl && track.streamUrl.startsWith("https://")) {
+    preloadNativeAudioStream(track.streamUrl, "stream");
+    return;
+  }
+  const cached = getCachedResolvedStream(track);
+  if (cached?.url) {
+    preloadNativeAudioStream(cached.url, cached.kind);
+    return;
+  }
+  void resolveAndCacheStream(track).then((info) => {
+    if (info?.url) preloadNativeAudioStream(info.url, info.kind);
+  });
+}
+
 function prefetchNextStream() {
   if (typeof window === "undefined") return;
   window.clearTimeout(prefetchTimer);
@@ -347,14 +366,27 @@ function prefetchNextStream() {
       cursor = decision.nextIndex;
     }
     const targetTrack = queue[cursor];
-    if (!targetTrack || !needsNativeStreamResolution(targetTrack)) return;
+    if (!targetTrack || targetTrack.engine === "local" || targetTrack.id.startsWith("local:")) return;
     if (usePrefs.getState().offlineTrackIds.includes(targetTrack.id)) return;
-    if (getCachedResolvedStream(targetTrack)) return;
-    void resolveAndCacheStream(targetTrack);
+    if (targetTrack.streamUrl && targetTrack.streamUrl.startsWith("https://")) {
+      if (offsetSteps === 1) preloadNativeAudioStream(targetTrack.streamUrl, "stream");
+      return;
+    }
+    if (!needsNativeStreamResolution(targetTrack)) return;
+    const cached = getCachedResolvedStream(targetTrack);
+    if (cached) {
+      if (offsetSteps === 1) preloadNativeAudioStream(cached.url, cached.kind);
+      return;
+    }
+    void resolveAndCacheStream(targetTrack).then((info) => {
+      if (offsetSteps === 1 && info?.url) {
+        preloadNativeAudioStream(info.url, info.kind);
+      }
+    });
   };
 
-  prefetchTimer = window.setTimeout(() => enqueuePrefetch(1), 250);
-  prefetchSecondTimer = window.setTimeout(() => enqueuePrefetch(2), 1200);
+  prefetchTimer = window.setTimeout(() => enqueuePrefetch(1), 0);
+  prefetchSecondTimer = window.setTimeout(() => enqueuePrefetch(2), 350);
 }
 
 /**
@@ -721,12 +753,16 @@ function startYoutubeTicker() {
 }
 
 async function resolveDirectLocalOrExternal(track: Track): Promise<ResolvedStreamInfo | null> {
-  const offlineUrl = await getLocalAudioUrl(track.id);
-  if (offlineUrl) {
-    return { url: offlineUrl, kind: "stream", source: "local" };
-  }
-  if (track.engine === "local" || track.id.startsWith("local:")) {
-    throw new Error("Este archivo local ya no está en el dispositivo.");
+  const isLocal = track.engine === "local" || track.id.startsWith("local:");
+  const isOffline = usePrefs.getState().offlineTrackIds.includes(track.id);
+  if (isLocal || isOffline) {
+    const offlineUrl = await getLocalAudioUrl(track.id);
+    if (offlineUrl) {
+      return { url: offlineUrl, kind: "stream", source: "local" };
+    }
+    if (isLocal) {
+      throw new Error("Este archivo local ya no está en el dispositivo.");
+    }
   }
   if (track.streamUrl && track.streamUrl.startsWith("https://")) {
     return { url: track.streamUrl, kind: "stream", source: "stream" };
@@ -928,17 +964,28 @@ async function arm(track: Track, initialSeekSec = 0) {
   crossfadePendingTrackId = null;
   disposeIncomingAudio();
   holdPause(3500);
-  syncKeepaliveForPhase("resolving", "native");
+  const hasDirectHttps = Boolean(track.streamUrl && track.streamUrl.startsWith("https://"));
+  if (!hasDirectHttps) {
+    syncKeepaliveForPhase("resolving", "native");
+  }
   lyricsAutoRefreshedTrackId = null;
-  recordPlayedTrackInHistory(track, String(serial));
-  usePlayer.setState({
-    abLoop: { a: null, b: null, enabled: false },
-    sponsorSegments: [],
-    lyricsData: usePlayer.getState().lyricsTrackId === track.id ? usePlayer.getState().lyricsData : null,
-  });
-  installMediaSession();
-  void loadLyricsForCurrentTrack();
-  void loadSponsorSegmentsIfVideo(track);
+  if (typeof window !== "undefined") {
+    window.setTimeout(() => {
+      if (serial !== armSerial) return;
+      recordPlayedTrackInHistory(track, String(serial));
+      usePlayer.setState({
+        abLoop: { a: null, b: null, enabled: false },
+        sponsorSegments: [],
+        lyricsData: usePlayer.getState().lyricsTrackId === track.id ? usePlayer.getState().lyricsData : null,
+      });
+      installMediaSession();
+      void loadLyricsForCurrentTrack();
+      void loadSponsorSegmentsIfVideo(track);
+    }, 0);
+  } else {
+    recordPlayedTrackInHistory(track, String(serial));
+    installMediaSession();
+  }
 
   try {
     const direct = await resolveDirectLocalOrExternal(track);
@@ -1084,8 +1131,6 @@ export async function playTrack(track: Track, queue?: Track[]) {
   const index = Math.max(0, list.findIndex((item) => item.id === track.id));
   userPaused = false;
   pendingResumeSeek = null;
-  usePrefs.getState().remember(list);
-  usePrivacyStore.getState().trackEvent("track_play", track.id);
   usePlayer.setState({
     queue: list,
     index,
@@ -1094,8 +1139,19 @@ export async function playTrack(track: Track, queue?: Track[]) {
     progress: 0,
     duration: track.duration || 0,
   });
-  persistPlaybackSnapshot(true);
-  syncKeepaliveForPhase("resolving", "native");
+  if (!track.streamUrl?.startsWith("https://")) {
+    syncKeepaliveForPhase("resolving", "native");
+  }
+  if (typeof window !== "undefined") {
+    window.setTimeout(() => {
+      usePrefs.getState().remember(list);
+      usePrivacyStore.getState().trackEvent("track_play", track.id);
+      persistPlaybackSnapshot(true);
+    }, 0);
+  } else {
+    usePrefs.getState().remember(list);
+    persistPlaybackSnapshot(true);
+  }
 
   try {
     await arm(track);
