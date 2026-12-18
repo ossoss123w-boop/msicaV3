@@ -743,7 +743,7 @@ export function pickBestMatch(target: SpotifyTrackInput, candidates: Track[]): T
   return best ?? candidates[0] ?? null;
 }
 
-export type SearchPoolSource = "ytMusic" | "ytHtml" | "sc" | "audius";
+export type SearchPoolSource = "ytMusic" | "ytHtml" | "sc" | "audius" | "tidal" | "saavn";
 
 function tokenizeSearchQuery(query: string): string[] {
   const all = tokenizeFoldedWords(query);
@@ -843,6 +843,10 @@ export function scoreSearchCandidate(
       score += 42 + Math.max(0, 18 - posInSource);
     } else if (source === "ytMusic") {
       score += 28 + Math.max(0, 14 - posInSource);
+    } else if (source === "tidal") {
+      score += 26 + Math.max(0, 12 - posInSource);
+    } else if (source === "saavn") {
+      score += 22 + Math.max(0, 10 - posInSource);
     } else if (source === "audius") {
       score += 20 + Math.max(0, 10 - posInSource);
     } else {
@@ -853,8 +857,12 @@ export function scoreSearchCandidate(
       score += 46 + Math.max(0, 18 - posInSource);
     } else if (source === "ytHtml") {
       score += 32 + Math.max(0, 14 - posInSource * 1.5);
+    } else if (source === "tidal") {
+      score += 30 + Math.max(0, 12 - posInSource);
     } else if (source === "sc") {
       score += 26 + Math.max(0, 12 - posInSource);
+    } else if (source === "saavn") {
+      score += 24 + Math.max(0, 10 - posInSource);
     } else {
       score += 18 + Math.max(0, 10 - posInSource);
     }
@@ -896,6 +904,8 @@ export function rankSearchResults(
     ytHtml: Track[];
     sc: Track[];
     audius?: Track[];
+    tidal?: Track[];
+    saavn?: Track[];
   },
   limit = 24,
   preferSource: PreferredAudioSource = "youtube",
@@ -922,7 +932,7 @@ export function rankSearchResults(
       seen.add(track.id);
       let score = scoreSearchCandidate(query, track, source, i, preferSource);
 
-      if ((source === "sc" || source === "audius") && track.duration > 0 && officialDurations.length > 0) {
+      if ((source === "sc" || source === "audius" || source === "tidal" || source === "saavn") && track.duration > 0 && officialDurations.length > 0) {
         const candWords = new Set(tokenizeFoldedWords(stripFeatTag(track.title)));
         const matchedRef = officialDurations.find((ref) =>
           ref.titleWords.every((w) => candWords.has(w)),
@@ -945,13 +955,17 @@ export function rankSearchResults(
 
   if (preferSource === "soundcloud") {
     pushPool(pools.sc, "sc");
+    pushPool(pools.tidal ?? [], "tidal");
     pushPool(pools.ytMusic, "ytMusic");
+    pushPool(pools.saavn ?? [], "saavn");
     pushPool(pools.ytHtml, "ytHtml");
     pushPool(pools.audius ?? [], "audius");
   } else {
     pushPool(pools.ytMusic, "ytMusic");
+    pushPool(pools.tidal ?? [], "tidal");
     pushPool(pools.ytHtml, "ytHtml");
     pushPool(pools.sc, "sc");
+    pushPool(pools.saavn ?? [], "saavn");
     pushPool(pools.audius ?? [], "audius");
   }
 

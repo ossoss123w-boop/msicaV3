@@ -6,6 +6,7 @@ import {
   isStrictClientTrackMatch,
   type PreferredAudioSource,
 } from "./playback-logic";
+import { usePrefs } from "./prefs";
 import type {
   ExploreData,
   JamQueueOrder,
@@ -93,6 +94,13 @@ export function apiUrl(pathOrUrl: string): string {
 }
 
 export function getClientPreferredAudioSource(): PreferredAudioSource {
+  try {
+    const preferred = usePrefs.getState().preferredMusicSource;
+    if (preferred === "soundcloud") return "soundcloud";
+    if (preferred === "youtube_music") return "youtube";
+  } catch {
+    /* ignore outside browser */
+  }
   if (typeof window === "undefined") return "youtube";
   const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
   const coarsePointer =
@@ -343,6 +351,86 @@ async function resolveAndroidNativeYouTube(
   return null;
 }
 
+const CLIENT_SAAVN_SEARCH_ENDPOINTS = [
+  "https://jiosaavn-api-privatecvc2.vercel.app/search/songs",
+  "https://saavn.sumit.co/api/search/songs",
+];
+const CLIENT_SAAVN_HOST_RE = /(?:^|\.)(?:saavncdn\.com|jiosaavn\.com)$/i;
+
+async function resolveJioSaavnClientFallback(
+  track: Track,
+  signal?: AbortSignal,
+): Promise<ResolvedStreamInfo | null> {
+  const q = `${track.title} ${track.artist}`.replace(/\s+/g, " ").trim().slice(0, 120);
+  if (!q) return null;
+
+  for (const endpoint of CLIENT_SAAVN_SEARCH_ENDPOINTS) {
+    if (signal?.aborted) return null;
+    const controller = new AbortController();
+    const timer = typeof window !== "undefined" ? window.setTimeout(() => controller.abort(), 3500) : 0;
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const res = await fetch(`${endpoint}?query=${encodeURIComponent(q)}&limit=8`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const body = (await res.json()) as {
+        data?: {
+          results?: Array<{
+            id?: unknown;
+            name?: unknown;
+            title?: unknown;
+            duration?: unknown;
+            primaryArtists?: unknown;
+            artists?: { primary?: Array<{ name?: unknown }> };
+            downloadUrl?: Array<{ quality?: unknown; link?: unknown; url?: unknown }>;
+          }>;
+        };
+      };
+      const rows = Array.isArray(body.data?.results) ? body.data.results : [];
+      for (const row of rows) {
+        const id = typeof row.id === "string" ? row.id.trim() : "";
+        const title = String(row.name ?? row.title ?? "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").trim();
+        const artist =
+          (Array.isArray(row.artists?.primary)
+            ? row.artists.primary.map((a) => String(a?.name ?? "")).filter(Boolean).join(", ")
+            : "") ||
+          String(row.primaryArtists ?? "").trim();
+        const duration = Math.round(Number(row.duration ?? 0)) || 0;
+        if (!id || !title || !Array.isArray(row.downloadUrl) || row.downloadUrl.length === 0) continue;
+        const cand: Track = { id: `saavn:${id}`, title, artist, duration, engine: "stream" };
+        if (!isStrictClientTrackMatch(track, cand)) continue;
+        const urls = [...row.downloadUrl].sort(
+          (a, b) => (Number.parseInt(String(b?.quality ?? ""), 10) || 0) - (Number.parseInt(String(a?.quality ?? ""), 10) || 0),
+        );
+        for (const item of urls) {
+          const rawUrl = typeof item?.link === "string" ? item.link : typeof item?.url === "string" ? item.url : "";
+          const upgraded = rawUrl
+            .trim()
+            .replace(/^http:\/\//i, "https://")
+            .replace(/_96(\.[a-z0-9]+)$/i, "_320$1")
+            .replace(/_160(\.[a-z0-9]+)$/i, "_320$1");
+          try {
+            const parsed = new URL(upgraded);
+            if (parsed.protocol === "https:" && CLIENT_SAAVN_HOST_RE.test(parsed.hostname)) {
+              return { url: upgraded, kind: "mp4", source: "jiosaavn_client" };
+            }
+          } catch {
+            /* skip invalid url */
+          }
+        }
+      }
+    } catch {
+      if (signal?.aborted) return null;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      if (timer) window.clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 export async function resolveNativeStreamApi(
   track: Track,
   signal?: AbortSignal,
@@ -351,7 +439,7 @@ export async function resolveNativeStreamApi(
   let fallbackYtId = YT_ID_RE.test(track.id) ? track.id : undefined;
 
   const controller = new AbortController();
-  const timer = typeof window !== "undefined" ? window.setTimeout(() => controller.abort(), 5200) : 0;
+  const timer = typeof window !== "undefined" ? window.setTimeout(() => controller.abort(), 8500) : 0;
   const onAbort = () => controller.abort();
   signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -397,8 +485,14 @@ export async function resolveNativeStreamApi(
     if (androidNative) return androidNative;
   }
 
-  // Fallback 2: on mobile ("soundcloud") try Audius before YouTube IFrame; on PC ("youtube"), prefer YouTube IFrame if available
-  if (!signal?.aborted && (prefer === "soundcloud" || !fallbackYtId)) {
+  // Fallback 2 (All browsers): direct CORS JioSaavn 320kbps AAC (native <audio>, reliable background play)
+  if (!signal?.aborted) {
+    const saavnClient = await resolveJioSaavnClientFallback(track, signal);
+    if (saavnClient) return { ...saavnClient, ...(fallbackYtId ? { fallbackYtId } : {}) };
+  }
+
+  // Fallback 3: Audius direct stream before ever touching YouTube IFrame
+  if (!signal?.aborted) {
     const audius = await resolveAudiusClientFallback(track, signal);
     if (audius) return { ...audius, ...(fallbackYtId ? { fallbackYtId } : {}) };
   }

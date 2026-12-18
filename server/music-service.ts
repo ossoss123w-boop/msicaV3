@@ -35,6 +35,7 @@ import {
   type SpotifyTrackInput,
 } from "./music-parsers.ts";
 import { searchAudiusTracks, searchSoundCloudTracks, resolveYouTubeDirectVideo } from "./stream-service.ts";
+import { searchJioSaavnTracks, searchTidalTracks } from "./convx-providers.ts";
 import {
   buildBroadVideoFallbackQuery,
   buildOfficialVideoQueries,
@@ -255,11 +256,16 @@ export async function runSearch(
   const cached = searchCache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.body;
 
-  const [scTracks, ytMusicTracks, ytHtmlTracks, audiusTracks] = await Promise.all([
+  const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+    Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
+
+  const [scTracks, ytMusicTracks, ytHtmlTracks, audiusTracks, tidalTracks, saavnTracks] = await Promise.all([
     searchSoundCloudTracks(query, 20),
     searchYouTubeMusic(query, true),
     searchYouTubeHtml(query),
     searchAudiusTracks(query, 8),
+    withTimeout(searchTidalTracks(query, 8), 2600, []),
+    withTimeout(searchJioSaavnTracks(query, 8), 2400, []),
   ]);
 
   let combined = rankSearchResults(
@@ -269,6 +275,8 @@ export async function runSearch(
       ytMusic: ytMusicTracks,
       ytHtml: ytHtmlTracks,
       audius: audiusTracks,
+      tidal: tidalTracks,
+      saavn: saavnTracks,
     },
     24,
     preferSource,
@@ -277,22 +285,30 @@ export async function runSearch(
     preferSource === "soundcloud"
       ? scTracks.length
         ? "soundcloud"
-        : ytMusicTracks.length
-          ? "youtube_music"
-          : ytHtmlTracks.length
-            ? "youtube"
-            : audiusTracks.length
-              ? "audius"
-              : "local"
+        : tidalTracks.length
+          ? "tidal"
+          : ytMusicTracks.length
+            ? "youtube_music"
+            : saavnTracks.length
+              ? "saavn"
+              : ytHtmlTracks.length
+                ? "youtube"
+                : audiusTracks.length
+                  ? "audius"
+                  : "local"
       : ytMusicTracks.length
         ? "youtube_music"
-        : ytHtmlTracks.length
-          ? "youtube"
-          : scTracks.length
-            ? "soundcloud"
-            : audiusTracks.length
-              ? "audius"
-              : "local";
+        : tidalTracks.length
+          ? "tidal"
+          : ytHtmlTracks.length
+            ? "youtube"
+            : scTracks.length
+              ? "soundcloud"
+              : saavnTracks.length
+                ? "saavn"
+                : audiusTracks.length
+                  ? "audius"
+                  : "local";
 
   if (combined.length === 0) {
     const fallback = await searchPipedOrInvidiousFallback(query);
@@ -303,9 +319,14 @@ export async function runSearch(
   }
 
   if (combined.length > 0) {
-    const activeSources = [scTracks.length, ytMusicTracks.length, ytHtmlTracks.length, audiusTracks.length].filter(
-      (n) => n > 0,
-    ).length;
+    const activeSources = [
+      scTracks.length,
+      ytMusicTracks.length,
+      ytHtmlTracks.length,
+      audiusTracks.length,
+      tidalTracks.length,
+      saavnTracks.length,
+    ].filter((n) => n > 0).length;
     const body: SearchResponse = {
       results: combined,
       source: activeSources > 1 ? "mixed" : source,

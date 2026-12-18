@@ -184,8 +184,21 @@ export function PlayerBar() {
 
   const [popover, setPopover] = useState<PopoverKind>(null);
   const [holdProgress, setHoldProgress] = useState(0);
+  const [isMobileView, setIsMobileView] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 899px)").matches : false,
+  );
   const holdTimerRef = useRef<number>(0);
   const popoverWrapRef = useRef<HTMLDivElement>(null);
+  const touchStartXRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 899px)");
+    const sync = () => setIsMobileView(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   const preset = getThemePreset(themeId);
   const effectiveLayout = resolveThemePlayerLayout(preset, playerLayoutOverride);
@@ -621,6 +634,94 @@ export function PlayerBar() {
       ) : null}
     </div>
   );
+
+  if (isMobileView) {
+    return (
+      <footer
+        className="player-bar convx-mini-pill"
+        data-testid="convx-mini-player"
+        aria-label="Reproductor flotante"
+        onTouchStart={(e) => {
+          touchStartXRef.current = e.touches[0]?.clientX ?? null;
+        }}
+        onTouchEnd={(e) => {
+          const startX = touchStartXRef.current;
+          touchStartXRef.current = null;
+          if (startX === null || !track) return;
+          const endX = e.changedTouches[0]?.clientX ?? startX;
+          const delta = endX - startX;
+          if (Math.abs(delta) >= 52) {
+            if (delta < 0) void next();
+            else void prev();
+          }
+        }}
+      >
+        <button
+          type="button"
+          className="convx-mini-main"
+          onClick={() => track && setNowPlayingOpen(!nowPlayingOpen)}
+          aria-label={track ? `Abrir reproductor: ${track.title}` : "Elige una canción"}
+        >
+          {track ? (
+            <img
+              src={artwork(track)}
+              alt=""
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={onArtworkError}
+              className="convx-mini-art"
+            />
+          ) : (
+            <span className="convx-mini-art bg-white/10" aria-hidden="true" />
+          )}
+          <span className="convx-mini-copy">
+            <strong>{track?.title ?? "Elige una canción"}</strong>
+            <span>{error || track?.artist || "BY MONTA"}</span>
+          </span>
+        </button>
+
+        <div className="convx-mini-controls">
+          <button
+            type="button"
+            className={`bombo-btn !w-10 !h-10 ${animeStageOpen ? "is-active" : ""}`}
+            aria-label="Animación 3D Anime (Bombo)"
+            aria-pressed={animeStageOpen}
+            onClick={() => setAnimeStageOpen(!animeStageOpen)}
+          >
+            <span className="bombo-rim !w-6 !h-6" aria-hidden="true">
+              <span className="bombo-head !w-3 !h-3" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="convx-mini-btn"
+            aria-label={playing ? "Pausar" : "Reproducir"}
+            disabled={!track}
+            onClick={() => void togglePlay()}
+          >
+            {playing ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
+          </button>
+
+          <button
+            type="button"
+            className="convx-mini-btn"
+            aria-label="Siguiente"
+            disabled={!track}
+            onClick={() => void next()}
+          >
+            <SkipForward className="w-5 h-5 fill-current" />
+          </button>
+        </div>
+
+        <span
+          className="convx-mini-progress"
+          style={{ width: `${ratio}%` }}
+          aria-hidden="true"
+        />
+      </footer>
+    );
+  }
 
   return (
     <footer

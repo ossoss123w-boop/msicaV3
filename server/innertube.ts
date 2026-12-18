@@ -11,6 +11,8 @@ export type InnerTubeClientId =
   | "TVHTML5_SAMSUNG"
   | "WEB_REMIX"
   | "ANDROID_VR"
+  | "ANDROID_VR_1_65_10"
+  | "ANDROID_VR_1_43_32"
   | "IOS"
   | "IOS_PRODUCER"
   | "ANDROID_MUSIC"
@@ -186,6 +188,48 @@ export const INNERTUBE_AUDIO_PROFILES: InnerTubeClientProfile[] = [
     },
   },
   {
+    id: "ANDROID_VR_1_65_10",
+    host: "https://music.youtube.com",
+    userAgent:
+      "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12; en_US; Oculus Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)",
+    xClientName: "28",
+    xClientVersion: "1.65.10",
+    includeUserAgentInContext: true,
+    validateMidRange: true,
+    client: {
+      clientName: "ANDROID_VR",
+      clientVersion: "1.65.10",
+      deviceMake: "Oculus",
+      deviceModel: "Quest 3",
+      osName: "Android",
+      osVersion: "12",
+      androidSdkVersion: 32,
+      hl: "es",
+      gl: "ES",
+    },
+  },
+  {
+    id: "ANDROID_VR_1_43_32",
+    host: "https://www.youtube.com",
+    userAgent:
+      "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Oculus Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)",
+    xClientName: "28",
+    xClientVersion: "1.43.32",
+    includeUserAgentInContext: true,
+    validateMidRange: true,
+    client: {
+      clientName: "ANDROID_VR",
+      clientVersion: "1.43.32",
+      deviceMake: "Oculus",
+      deviceModel: "Quest 3",
+      osName: "Android",
+      osVersion: "12",
+      androidSdkVersion: 32,
+      hl: "es",
+      gl: "ES",
+    },
+  },
+  {
     id: "IOS_PRODUCER",
     host: "https://www.youtube.com",
     userAgent: "com.google.ios.youtubeproducer/0.10 (iPhone16,2; U; CPU iOS 18_6_2 like Mac OS X;)",
@@ -238,12 +282,15 @@ export const INNERTUBE_AUDIO_PROFILES: InnerTubeClientProfile[] = [
   },
 ];
 
+const pickProfile = (id: InnerTubeClientId) => INNERTUBE_AUDIO_PROFILES.find((p) => p.id === id)!;
+
 export const INNERTUBE_VIDEO_PROFILES: InnerTubeClientProfile[] = [
-  INNERTUBE_AUDIO_PROFILES[0]!, // VISIONOS_0_1
-  INNERTUBE_AUDIO_PROFILES[1]!, // VISIONOS 1.02
-  INNERTUBE_AUDIO_PROFILES[2]!, // WEB_EMBEDDED_PLAYER
-  INNERTUBE_AUDIO_PROFILES[6]!, // ANDROID_VR 1.61.48
-  INNERTUBE_AUDIO_PROFILES[8]!, // IOS
+  pickProfile("VISIONOS_0_1"),
+  pickProfile("VISIONOS"),
+  pickProfile("WEB_EMBEDDED_PLAYER"),
+  pickProfile("ANDROID_VR_1_65_10"),
+  pickProfile("ANDROID_VR"),
+  pickProfile("IOS"),
 ];
 
 export const WEB_REMIX_PROFILE: InnerTubeClientProfile = INNERTUBE_AUDIO_PROFILES.find(

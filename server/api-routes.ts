@@ -26,6 +26,8 @@ import {
   isHoneypotTripped,
 } from "./security.ts";
 import {
+  proxyJioSaavnAudioResponse,
+  proxyTidalAudioResponse,
   proxyYouTubeAudioResponse,
   proxyYouTubeVideoResponse,
   resolveBestNativeStream,
@@ -152,6 +154,56 @@ export function createApiRouter() {
         res.redirect(302, resolved.url);
       } catch {
         res.status(502).json({ error: "No se pudo abrir la pista." });
+      }
+      return;
+    }
+
+    const tidal = typeof req.query.tidal === "string" ? req.query.tidal.trim().slice(0, 24) : "";
+    if (tidal) {
+      try {
+        const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : null;
+        const webRes = await proxyTidalAudioResponse(tidal, rangeHeader);
+        res.status(webRes.status);
+        webRes.headers.forEach((value, key) => res.setHeader(key, value));
+        if (!webRes.body) {
+          res.end();
+          return;
+        }
+        const nodeStream = Readable.fromWeb(webRes.body as unknown as import("node:stream/web").ReadableStream);
+        req.on("close", () => nodeStream.destroy());
+        nodeStream.on("error", () => {
+          if (!res.headersSent) res.status(502).end();
+          else res.end();
+        });
+        nodeStream.pipe(res);
+      } catch {
+        if (!res.headersSent) res.status(502).json({ error: "Error de transmisión Tidal." });
+        else res.end();
+      }
+      return;
+    }
+
+    const saavn = typeof req.query.saavn === "string" ? req.query.saavn.trim().slice(0, 32) : "";
+    if (saavn) {
+      try {
+        const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : null;
+        const webRes = await proxyJioSaavnAudioResponse(saavn, rangeHeader);
+        res.status(webRes.status);
+        webRes.headers.forEach((value, key) => res.setHeader(key, value));
+        if (!webRes.body) {
+          res.end();
+          return;
+        }
+        const nodeStream = Readable.fromWeb(webRes.body as unknown as import("node:stream/web").ReadableStream);
+        req.on("close", () => nodeStream.destroy());
+        nodeStream.on("error", () => {
+          if (!res.headersSent) res.status(502).end();
+          else res.end();
+        });
+        nodeStream.pipe(res);
+      } catch {
+        if (!res.headersSent) res.status(502).json({ error: "Error de transmisión JioSaavn." });
+        else res.end();
       }
       return;
     }

@@ -655,6 +655,7 @@ export async function startCrossfade(
   onSwap: () => void,
 ): Promise<boolean> {
   if (typeof window === "undefined" || !incomingEl || !incomingUrl) return false;
+  if (typeof document !== "undefined" && document.hidden) return false;
   const el = incomingEl;
   const seconds = Math.max(0.5, Math.min(20, durationSec));
   crossfadeMasterVolume = Math.max(0, Math.min(1, masterVolume));
@@ -670,15 +671,12 @@ export async function startCrossfade(
   crossfadeActive = true;
   onSwap();
 
-  const startedAt = performance.now();
-  const fromIncoming = 0;
-  const fromOutgoing = crossfadeOutgoingVolume;
-  el.volume = fromIncoming;
+  const startedAt = Date.now();
+  el.volume = 0;
 
-  const tick = () => {
+  const stepFade = () => {
     if (!crossfadeActive) return;
-    const progress = Math.min(1, (performance.now() - startedAt) / (seconds * 1000));
-    // Equal-power curve keeps perceived loudness stable during the overlap.
+    const progress = Math.min(1, (Date.now() - startedAt) / (seconds * 1000));
     const incomingGain = Math.sin((progress * Math.PI) / 2);
     const outgoingGain = Math.cos((progress * Math.PI) / 2);
     el.volume = crossfadeMasterVolume * incomingGain;
@@ -692,11 +690,10 @@ export async function startCrossfade(
       }
       el.volume = crossfadeMasterVolume;
       incomingPlaying = true;
-      return;
     }
-    crossfadeFrame = window.requestAnimationFrame(tick);
   };
-  crossfadeFrame = window.requestAnimationFrame(tick);
+  crossfadeTimer = window.setInterval(stepFade, 80);
+  stepFade();
   return true;
 }
 
@@ -716,10 +713,8 @@ export function promoteIncomingAudio(): boolean {
   clearCrossfadeTimers();
   crossfadeActive = false;
   destroyIncomingHls();
-  // Release the outgoing element's HLS instance (if any) to free its buffers.
   destroyHls();
 
-  // Detach the old main element and stop it.
   if (audioEl) {
     try {
       audioEl.pause();
@@ -748,7 +743,9 @@ export function promoteIncomingAudio(): boolean {
   } catch {
     /* ignore */
   }
+  void progress;
   void duration;
+  return true;
 }
 
 /** Reads the progress of the incoming (crossfade) element when relevant. */

@@ -3674,62 +3674,6 @@ html[data-motion="on"] .queue-row:active {
   scroll-behavior: smooth;
 }
 
-/* ==== Action FX Overlay (GPU-only transform/opacity) ==== */
-.action-fx-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 65;
-  pointer-events: none;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-}
-.action-fx-shockwave {
-  width: 120px;
-  height: 120px;
-  border-radius: 999px;
-  border: 3px solid var(--color-accent);
-  animation: fxShockwave 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-.action-fx-heart {
-  color: var(--color-accent);
-  animation: fxHeartPop 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-.action-fx-slash {
-  position: absolute;
-  width: 130vw;
-  height: 3px;
-  background: linear-gradient(90deg, transparent, var(--color-accent), #ffffff, transparent);
-  transform: rotate(-12deg) translateX(-100%);
-  animation: fxSlashSweep 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-.action-fx-aura {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at 50% 50%, color-mix(in oklab, var(--color-accent) 26%, transparent), transparent 65%);
-  animation: fxAuraFlash 420ms ease-out forwards;
-}
-
-@keyframes fxShockwave {
-  0% { transform: scale(0.35); opacity: 0.9; }
-  100% { transform: scale(4.2); opacity: 0; }
-}
-@keyframes fxHeartPop {
-  0% { transform: scale(0.4) translateY(12px); opacity: 0; }
-  35% { transform: scale(1.28) translateY(-6px); opacity: 1; }
-  100% { transform: scale(0.95) translateY(-28px); opacity: 0; }
-}
-@keyframes fxSlashSweep {
-  0% { transform: rotate(-12deg) translateX(-90%); opacity: 0; }
-  35% { opacity: 0.95; }
-  100% { transform: rotate(-12deg) translateX(90%); opacity: 0; }
-}
-@keyframes fxAuraFlash {
-  0% { opacity: 0; transform: scale(0.92); }
-  40% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.06); }
-}
-
 /* ==== Open-Source Pure-CSS Animated Theme Backgrounds (0% JS) ==== */
 .theme-fx {
   position: absolute;

@@ -60,7 +60,7 @@ export function Topbar() {
   const hasUrlPaste = URL_HINT_RE.test(query);
 
   return (
-    <header className={`topbar ${centeredSearch ? "is-centered" : ""}`}>
+    <header className={`topbar ${centeredSearch ? "is-centered" : ""}`} data-mobile-view={view}>
       <div className="flex items-center gap-1">
         <button
           type="button"

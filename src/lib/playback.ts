@@ -511,6 +511,7 @@ function ensureCrossfadeWatchdog() {
     const remaining = duration - times.progress;
     if (!Number.isFinite(remaining)) return;
 
+    if (typeof document !== "undefined" && document.hidden) return;
     if (remaining <= CROSSFADE_LOOKAHEAD_SEC && remaining > CROSSFADE_MIN_REMAINING_SEC) {
       if (!crossfadeArmed && !crossfadePreparing) {
         void armCrossfade(resolveNextQueueItem());
@@ -1474,9 +1475,9 @@ export function setAbPoint(point: "a" | "b" | "clear" | "toggle") {
 
 function onEnded() {
   const st = usePlayer.getState();
-  // During a crossfade the outgoing element ending is expected: the incoming
-  // track already took over, so the normal transition must not run again.
-  if (isCrossfadeActive()) return;
+  // During a foreground crossfade the outgoing element ending is expected;
+  // in background tabs never drop onEnded so track auto-advance cannot stall.
+  if (isCrossfadeActive() && (typeof document === "undefined" || !document.hidden)) return;
   if (st.sleepTimer.mode === "end_of_song") {
     usePlayer.setState({ sleepTimer: { mode: "off", endsAt: null, minutes: 0 }, playing: false, progress: 0 });
     userPaused = true;

@@ -1,5 +1,5 @@
 import type { PreferredAudioSource } from "../src/lib/playback-logic.ts";
-import type { Track } from "../src/lib/types.ts";
+import type { StreamQualityMeta, Track } from "../src/lib/types.ts";
 import {
   cleanTitle,
   foldText,
@@ -11,6 +11,13 @@ import {
   stripFeatTag,
   takeUniqueTracks,
 } from "./music-parsers.ts";
+import {
+  proxyDirectAudioResponse,
+  resolveJioSaavnStream,
+  resolveTidalStream,
+  searchJioSaavnTracks,
+  searchTidalTracks,
+} from "./convx-providers.ts";
 
 import {
   getInnerTubeVisitorData,
@@ -35,8 +42,9 @@ export type NativeStreamKind = "mp4" | "mp3" | "hls" | "stream";
 export type ResolvedNativeStream = {
   url: string | null;
   kind: NativeStreamKind | null;
-  source: "youtube_vr" | "soundcloud" | "audius" | "none";
+  source: "youtube_vr" | "soundcloud" | "audius" | "tidal" | "jiosaavn" | "none";
   fallbackYtId?: string;
+  quality?: StreamQualityMeta;
 };
 
 type ScTranscoding = {
@@ -630,6 +638,87 @@ async function findAudiusMatchStream(
   return { url: top.streamUrl, kind: "mp3", duration: top.duration };
 }
 
+function buildYoutubeQuality(mimeType?: string): StreamQualityMeta {
+  const lower = String(mimeType ?? "").toLowerCase();
+  const isOpus = lower.includes("opus") || lower.includes("webm");
+  return {
+    badge: isOpus ? "Opus" : "AAC HD",
+    codec: isOpus ? "Opus" : "AAC-LC",
+    bitrateKbps: isOpus ? 160 : 256,
+    sampleRateHz: 48000,
+    detail: isOpus ? "160 kbps · 48 kHz · Opus" : "256 kbps · 48 kHz · AAC",
+    provider: "Convx InnerTube",
+  };
+}
+
+const SOUNDCLOUD_QUALITY: StreamQualityMeta = {
+  badge: "Opus",
+  codec: "AAC / MP3",
+  bitrateKbps: 256,
+  sampleRateHz: 48000,
+  detail: "256 kbps · 48 kHz · Direct",
+  provider: "SoundCloud",
+};
+
+const AUDIUS_QUALITY: StreamQualityMeta = {
+  badge: "MP3 HD",
+  codec: "MP3",
+  bitrateKbps: 320,
+  sampleRateHz: 44100,
+  detail: "320 kbps · 44.1 kHz · Stereo",
+  provider: "Audius",
+};
+
+async function findTidalMatchTrack(
+  title: string,
+  artist: string,
+  durationSec?: number,
+): Promise<{ idNum: string; quality: StreamQualityMeta } | null> {
+  const { baseTitle, cleanArtist, isKnownArtist } = buildSearchTextVariants(title, artist);
+  const query = isKnownArtist ? `${baseTitle} ${cleanArtist}` : baseTitle;
+  if (!query) return null;
+  const rows = await searchTidalTracks(query, 8);
+  if (!rows.length) return null;
+  const target = { title, artist: isKnownArtist ? cleanArtist : "", durationSec };
+  const strict = rows.filter((cand) => isStrictTrackMatch(target, cand));
+  const best = strict.length > 0 ? pickBestMatch(target, strict) : null;
+  if (!best?.id.startsWith("tidal:")) return null;
+  const idNum = best.id.slice(6);
+  const resolved = await resolveTidalStream(idNum);
+  if (!resolved) return null;
+  return { idNum, quality: resolved.quality };
+}
+
+async function findJioSaavnMatchTrack(
+  title: string,
+  artist: string,
+  durationSec?: number,
+): Promise<{ id: string; directUrl?: string; quality: StreamQualityMeta } | null> {
+  const { baseTitle, cleanArtist, isKnownArtist } = buildSearchTextVariants(title, artist);
+  const query = isKnownArtist ? `${baseTitle} ${cleanArtist}` : baseTitle;
+  if (!query) return null;
+  const rows = await searchJioSaavnTracks(query, 10);
+  if (!rows.length) return null;
+  const target = { title, artist: isKnownArtist ? cleanArtist : "", durationSec };
+  const strict = rows.filter((cand) => isStrictTrackMatch(target, cand));
+  const best = (strict.length > 0 ? pickBestMatch(target, strict) : null) as
+    | (Track & { decryptedUrl?: string })
+    | null;
+  if (!best?.id.startsWith("saavn:")) return null;
+  return {
+    id: best.id.slice(6),
+    ...(best.decryptedUrl ? { directUrl: best.decryptedUrl } : {}),
+    quality: {
+      badge: "320 kbps",
+      codec: "AAC",
+      bitrateKbps: 320,
+      sampleRateHz: 44100,
+      detail: "320 kbps · 44.1 kHz · M4A AAC",
+      provider: "JioSaavn 320",
+    },
+  };
+}
+
 export async function resolveBestNativeStream(input: {
   id: string;
   title?: string;
@@ -649,6 +738,36 @@ export async function resolveBestNativeStream(input: {
     return cached.value;
   }
 
+  if (id.startsWith("tidal:")) {
+    const tidalId = id.slice(6);
+    const resolved = await withSoftTimeout(resolveTidalStream(tidalId), 2800, null);
+    if (resolved) {
+      const hit: ResolvedNativeStream = {
+        url: `/api/stream?tidal=${encodeURIComponent(tidalId)}`,
+        kind: "stream",
+        source: "tidal",
+        quality: resolved.quality,
+      };
+      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+      return hit;
+    }
+  }
+
+  if (id.startsWith("saavn:")) {
+    const saavnId = id.slice(6);
+    const resolved = await withSoftTimeout(resolveJioSaavnStream(saavnId), 3200, null);
+    if (resolved) {
+      const hit: ResolvedNativeStream = {
+        url: resolved.url || `/api/stream?saavn=${encodeURIComponent(saavnId)}`,
+        kind: "mp4",
+        source: "jiosaavn",
+        quality: resolved.quality,
+      };
+      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+      return hit;
+    }
+  }
+
   if (id.startsWith("sc:")) {
     const scId = id.slice(3);
     if (prefer === "youtube" && title) {
@@ -661,6 +780,7 @@ export async function resolveBestNativeStream(input: {
             kind: "mp4",
             source: "youtube_vr",
             fallbackYtId: ytMatchId,
+            quality: buildYoutubeQuality(ytDirect.mimeType),
           };
           resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
           return hit;
@@ -672,6 +792,7 @@ export async function resolveBestNativeStream(input: {
           url: scDirect.url,
           kind: scDirect.kind,
           source: "soundcloud",
+          quality: SOUNDCLOUD_QUALITY,
           ...(ytMatchId ? { fallbackYtId: ytMatchId } : {}),
         };
         resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
@@ -684,21 +805,40 @@ export async function resolveBestNativeStream(input: {
 
     const sc = await withSoftTimeout(resolveSoundCloudStreamById(scId), 2600, null);
     if (sc) {
-      const hit: ResolvedNativeStream = { url: sc.url, kind: sc.kind, source: "soundcloud" };
+      const hit: ResolvedNativeStream = {
+        url: sc.url,
+        kind: sc.kind,
+        source: "soundcloud",
+        quality: SOUNDCLOUD_QUALITY,
+      };
       resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
       return hit;
     }
     if (title) {
-      const [scAlt, ytMatchId, audAlt] = await Promise.all([
+      const [scAlt, ytMatchId, tidalAlt, saavnAlt, audAlt] = await Promise.all([
         withSoftTimeout(findSoundCloudMatchStream(title, artist, duration), 2200, null),
         withSoftTimeout(findYouTubeMusicMatchId(title, artist, duration), 2400, null),
+        withSoftTimeout(findTidalMatchTrack(title, artist, duration), 2300, null),
+        withSoftTimeout(findJioSaavnMatchTrack(title, artist, duration), 2100, null),
         withSoftTimeout(findAudiusMatchStream(title, artist, duration), 2000, null),
       ]);
+      if (tidalAlt) {
+        const hit: ResolvedNativeStream = {
+          url: `/api/stream?tidal=${encodeURIComponent(tidalAlt.idNum)}`,
+          kind: "stream",
+          source: "tidal",
+          quality: tidalAlt.quality,
+          ...(ytMatchId ? { fallbackYtId: ytMatchId } : {}),
+        };
+        resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+        return hit;
+      }
       if (prefer === "soundcloud" && scAlt) {
         return {
           url: scAlt.url,
           kind: scAlt.kind,
           source: "soundcloud",
+          quality: SOUNDCLOUD_QUALITY,
           ...(ytMatchId ? { fallbackYtId: ytMatchId } : {}),
         };
       }
@@ -710,21 +850,39 @@ export async function resolveBestNativeStream(input: {
             kind: "mp4",
             source: "youtube_vr",
             fallbackYtId: ytMatchId,
+            quality: buildYoutubeQuality(ytDirect.mimeType),
           };
         }
         if (scAlt) {
-          return { url: scAlt.url, kind: scAlt.kind, source: "soundcloud", fallbackYtId: ytMatchId };
+          return { url: scAlt.url, kind: scAlt.kind, source: "soundcloud", quality: SOUNDCLOUD_QUALITY, fallbackYtId: ytMatchId };
+        }
+        if (saavnAlt) {
+          return {
+            url: saavnAlt.directUrl ?? `/api/stream?saavn=${encodeURIComponent(saavnAlt.id)}`,
+            kind: "mp4",
+            source: "jiosaavn",
+            quality: saavnAlt.quality,
+            fallbackYtId: ytMatchId,
+          };
         }
         if (audAlt) {
-          return { url: audAlt.url, kind: audAlt.kind, source: "audius", fallbackYtId: ytMatchId };
+          return { url: audAlt.url, kind: audAlt.kind, source: "audius", quality: AUDIUS_QUALITY, fallbackYtId: ytMatchId };
         }
         return { url: null, kind: null, source: "none", fallbackYtId: ytMatchId };
       }
       if (scAlt) {
-        return { url: scAlt.url, kind: scAlt.kind, source: "soundcloud" };
+        return { url: scAlt.url, kind: scAlt.kind, source: "soundcloud", quality: SOUNDCLOUD_QUALITY };
+      }
+      if (saavnAlt) {
+        return {
+          url: saavnAlt.directUrl ?? `/api/stream?saavn=${encodeURIComponent(saavnAlt.id)}`,
+          kind: "mp4",
+          source: "jiosaavn",
+          quality: saavnAlt.quality,
+        };
       }
       if (audAlt) {
-        return { url: audAlt.url, kind: audAlt.kind, source: "audius" };
+        return { url: audAlt.url, kind: audAlt.kind, source: "audius", quality: AUDIUS_QUALITY };
       }
     }
     return { url: null, kind: null, source: "none" };
@@ -733,20 +891,29 @@ export async function resolveBestNativeStream(input: {
   if (id.startsWith("audius:")) {
     const audId = id.slice(7);
     if (AUDIUS_ID_RE.test(audId)) {
-      return { url: buildAudiusStreamUrl(audId), kind: "mp3", source: "audius" };
+      return { url: buildAudiusStreamUrl(audId), kind: "mp3", source: "audius", quality: AUDIUS_QUALITY };
     }
     return { url: null, kind: null, source: "none" };
   }
 
-  const ytCandidateId = YT_ID_RE.test(id)
-    ? id
+  const ytLookupPromise = YT_ID_RE.test(id)
+    ? Promise.resolve(id)
     : prefer === "youtube" && title
-      ? await withSoftTimeout(findYouTubeMusicMatchId(title, artist, duration), 2200, null)
-      : null;
-  const [scRes, ytRes, audRes] = await Promise.all([
-    title ? withSoftTimeout(findSoundCloudMatchStream(title, artist, duration), 2600, null) : Promise.resolve(null),
-    ytCandidateId ? withSoftTimeout(resolveYouTubeDirectAudio(ytCandidateId), 2600, null) : Promise.resolve(null),
-    title ? withSoftTimeout(findAudiusMatchStream(title, artist, duration), 2200, null) : Promise.resolve(null),
+      ? withSoftTimeout(findYouTubeMusicMatchId(title, artist, duration), 2200, null)
+      : Promise.resolve(null);
+
+  const ytDirectPromise = ytLookupPromise.then((candId) =>
+    candId ? withSoftTimeout(resolveYouTubeDirectAudio(candId), 2600, null) : null,
+  );
+
+  // Run all native providers in parallel from t=0 (do not block on YouTube search)
+  const [ytCandidateId, ytRes, saavnRes, tidalRes, scRes, audRes] = await Promise.all([
+    ytLookupPromise,
+    ytDirectPromise,
+    title ? withSoftTimeout(findJioSaavnMatchTrack(title, artist, duration), 3800, null) : Promise.resolve(null),
+    title ? withSoftTimeout(findTidalMatchTrack(title, artist, duration), 2400, null) : Promise.resolve(null),
+    title ? withSoftTimeout(findSoundCloudMatchStream(title, artist, duration), 2500, null) : Promise.resolve(null),
+    title ? withSoftTimeout(findAudiusMatchStream(title, artist, duration), 2400, null) : Promise.resolve(null),
   ]);
 
   if (prefer === "youtube") {
@@ -756,6 +923,29 @@ export async function resolveBestNativeStream(input: {
         kind: "mp4",
         source: "youtube_vr",
         fallbackYtId: ytCandidateId,
+        quality: buildYoutubeQuality(ytRes.mimeType),
+      };
+      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+      return hit;
+    }
+    if (tidalRes) {
+      const hit: ResolvedNativeStream = {
+        url: `/api/stream?tidal=${encodeURIComponent(tidalRes.idNum)}`,
+        kind: "stream",
+        source: "tidal",
+        quality: tidalRes.quality,
+        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
+      };
+      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+      return hit;
+    }
+    if (saavnRes) {
+      const hit: ResolvedNativeStream = {
+        url: saavnRes.directUrl ?? `/api/stream?saavn=${encodeURIComponent(saavnRes.id)}`,
+        kind: "mp4",
+        source: "jiosaavn",
+        quality: saavnRes.quality,
+        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
       };
       resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
       return hit;
@@ -765,17 +955,41 @@ export async function resolveBestNativeStream(input: {
         url: scRes.url,
         kind: scRes.kind,
         source: "soundcloud",
+        quality: SOUNDCLOUD_QUALITY,
         ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
       };
       resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
       return hit;
     }
   } else {
+    if (tidalRes) {
+      const hit: ResolvedNativeStream = {
+        url: `/api/stream?tidal=${encodeURIComponent(tidalRes.idNum)}`,
+        kind: "stream",
+        source: "tidal",
+        quality: tidalRes.quality,
+        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
+      };
+      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+      return hit;
+    }
+    if (saavnRes) {
+      const hit: ResolvedNativeStream = {
+        url: saavnRes.directUrl ?? `/api/stream?saavn=${encodeURIComponent(saavnRes.id)}`,
+        kind: "mp4",
+        source: "jiosaavn",
+        quality: saavnRes.quality,
+        ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
+      };
+      resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
+      return hit;
+    }
     if (scRes) {
       const hit: ResolvedNativeStream = {
         url: scRes.url,
         kind: scRes.kind,
         source: "soundcloud",
+        quality: SOUNDCLOUD_QUALITY,
         ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
       };
       resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
@@ -787,6 +1001,7 @@ export async function resolveBestNativeStream(input: {
         kind: "mp4",
         source: "youtube_vr",
         fallbackYtId: ytCandidateId,
+        quality: buildYoutubeQuality(ytRes.mimeType),
       };
       resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
       return hit;
@@ -798,6 +1013,7 @@ export async function resolveBestNativeStream(input: {
       url: audRes.url,
       kind: audRes.kind,
       source: "audius",
+      quality: AUDIUS_QUALITY,
       ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
     };
     resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
@@ -810,6 +1026,22 @@ export async function resolveBestNativeStream(input: {
     source: "none",
     ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
   };
+}
+
+export async function proxyTidalAudioResponse(tidalId: string, rangeHeader: string | null): Promise<Response> {
+  const resolved = await resolveTidalStream(tidalId);
+  if (!resolved) {
+    return new Response("Tidal stream unavailable", { status: 404 });
+  }
+  return proxyDirectAudioResponse(resolved.url, resolved.mimeType, rangeHeader);
+}
+
+export async function proxyJioSaavnAudioResponse(saavnId: string, rangeHeader: string | null): Promise<Response> {
+  const resolved = await resolveJioSaavnStream(saavnId);
+  if (!resolved) {
+    return new Response("JioSaavn stream unavailable", { status: 404 });
+  }
+  return proxyDirectAudioResponse(resolved.url, resolved.mimeType, rangeHeader);
 }
 
 export async function proxyYouTubeAudioResponse(videoId: string, rangeHeader: string | null): Promise<Response> {

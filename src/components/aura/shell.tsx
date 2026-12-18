@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { Compass, Download, Home, Library, RotateCcw, Upload } from "lucide-react";
+import { Compass, Download, Home, Library, RotateCcw, Search, Upload } from "lucide-react";
 import { saveLocalAudioFiles } from "@/lib/local-library";
 import {
   addToQueueNext,
@@ -33,8 +33,8 @@ import { PlayerBar } from "./player-bar";
 import { RightQueueRail } from "./right-queue-rail";
 import { Sidebar } from "./sidebar";
 import { SplashIntro } from "./splash-intro";
+import { ThemeStageOverlay } from "./theme-stage-overlay";
 import { Topbar } from "./topbar";
-import { ActionFxOverlay } from "./action-fx";
 
 const ExploreView = lazy(() => import("./explore-view").then((m) => ({ default: m.ExploreView })));
 const MoodView = lazy(() => import("./explore-view").then((m) => ({ default: m.MoodView })));
@@ -508,27 +508,46 @@ export function Shell({ youtubeSlot }: { youtubeSlot?: React.ReactNode }) {
 
         <PlayerBar />
 
-        <nav className="tab-bar glass" aria-label="Secciones">
-          {MOBILE_TABS.map(({ view: target, label, icon: Icon }) => {
-            const active =
-              view === target ||
-              (target === "library" &&
-                (view === "likes" || view === "albums" || view === "playlists" || view === "playlist" || view === "transfer")) ||
-              (target === "explore" && view === "mood");
-            return (
-              <button
-                key={target}
-                type="button"
-                className={active ? "is-active" : undefined}
-                onClick={() => setView(target)}
-              >
-                <Icon />
-                <span>{label}</span>
-              </button>
-            );
-          })}
+        <nav className="tab-bar" aria-label="Secciones">
+          <div className="convx-ios-tab-capsule">
+            {MOBILE_TABS.map(({ view: target, label, icon: Icon }) => {
+              const active =
+                view === target ||
+                (target === "library" &&
+                  (view === "likes" || view === "albums" || view === "playlists" || view === "playlist" || view === "transfer")) ||
+                (target === "explore" && view === "mood");
+              return (
+                <button
+                  key={target}
+                  type="button"
+                  className={active ? "is-active" : undefined}
+                  onClick={() => setView(target)}
+                >
+                  <Icon />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            className={`convx-ios-search-orb ${view === "search" ? "is-active" : ""}`}
+            aria-label="Buscar canciones"
+            aria-pressed={view === "search"}
+            onClick={() => {
+              setView("search");
+              window.setTimeout(() => {
+                const input = document.querySelector<HTMLInputElement>(".topbar .search-field input[type='search']");
+                input?.focus();
+              }, 80);
+            }}
+          >
+            <Search />
+          </button>
         </nav>
       </div>
+
+      <ThemeStageOverlay />
 
       {/* Overlays & Popups */}
       <Suspense fallback={null}>
@@ -588,7 +607,6 @@ export function Shell({ youtubeSlot }: { youtubeSlot?: React.ReactNode }) {
       ) : null}
 
       <SplashIntro />
-      <ActionFxOverlay />
       {youtubeSlot}
     </>
   );

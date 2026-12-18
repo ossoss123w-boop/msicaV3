@@ -28,6 +28,8 @@ import {
   shouldRedirectToHttps,
 } from "./security.ts";
 import {
+  proxyJioSaavnAudioResponse,
+  proxyTidalAudioResponse,
   proxyYouTubeAudioResponse,
   proxyYouTubeVideoResponse,
   resolveBestNativeStream,
@@ -178,6 +180,22 @@ async function handleApiRequest(request: Request): Promise<Response> {
         return Response.redirect(resolved.url, 302);
       } catch {
         return jsonResponse({ error: "No se pudo abrir la pista." }, 502);
+      }
+    }
+    const tidal = (url.searchParams.get("tidal") ?? "").trim().slice(0, 24);
+    if (tidal) {
+      try {
+        return withCors(await proxyTidalAudioResponse(tidal, request.headers.get("range")));
+      } catch {
+        return jsonResponse({ error: "Error de transmisión Tidal." }, 502);
+      }
+    }
+    const saavn = (url.searchParams.get("saavn") ?? "").trim().slice(0, 32);
+    if (saavn) {
+      try {
+        return withCors(await proxyJioSaavnAudioResponse(saavn, request.headers.get("range")));
+      } catch {
+        return jsonResponse({ error: "Error de transmisión JioSaavn." }, 502);
       }
     }
     const ytv = (url.searchParams.get("ytv") ?? "").trim().slice(0, 24);
