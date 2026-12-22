@@ -23,6 +23,7 @@ import {
   cycleRepeat,
   next,
   prev,
+  resolveTrackBackgroundVideo,
   seek,
   setAbPoint,
   setVolume,
@@ -36,6 +37,7 @@ import { usePrefs } from "@/lib/prefs";
 import type { Track } from "@/lib/types";
 import { getThemePreset, resolveThemePlayerLayout } from "@/lib/ytm-themes";
 import { HONEYPOT_FIELD_NAME, isHoneypotFilled, validatePlaylistName } from "@/lib/form-security";
+import { BomboLyricsButton } from "./bombo-lyrics";
 
 type PopoverKind = "sleep" | "ab" | null;
 
@@ -324,6 +326,7 @@ export function PlayerBar() {
           <span className="bombo-head" />
         </span>
       </button>
+      <BomboLyricsButton />
     </div>
   );
 
@@ -524,6 +527,9 @@ export function PlayerBar() {
         aria-label="Pantalla completa"
         aria-pressed={npFullscreen}
         disabled={!track}
+        onPointerEnter={() => {
+          if (track) void resolveTrackBackgroundVideo(track).catch(() => undefined);
+        }}
         onClick={() => {
           const nextFull = !npFullscreen;
           setNpFullscreen(nextFull);
@@ -692,6 +698,7 @@ export function PlayerBar() {
               <span className="bombo-head !w-3 !h-3" />
             </span>
           </button>
+          <BomboLyricsButton compact />
 
           <button
             type="button"

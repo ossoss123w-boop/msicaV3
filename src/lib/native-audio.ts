@@ -621,7 +621,7 @@ let preconnectAdded = false;
 export function ensureAudioCdnPreconnect() {
   if (preconnectAdded || typeof document === "undefined") return;
   preconnectAdded = true;
-  for (const href of ["https://aac.saavncdn.com", "https://jiosaavn-api-privatecvc2.vercel.app"]) {
+  for (const href of ["https://aac.saavncdn.com", "https://www.jiosaavn.com", "https://saavn.sumit.co"]) {
     try {
       const link = document.createElement("link");
       link.rel = "preconnect";

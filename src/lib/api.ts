@@ -352,7 +352,6 @@ async function resolveAndroidNativeYouTube(
 }
 
 const CLIENT_SAAVN_SEARCH_ENDPOINTS = [
-  "https://jiosaavn-api-privatecvc2.vercel.app/search/songs",
   "https://saavn.sumit.co/api/search/songs",
 ];
 const CLIENT_SAAVN_HOST_RE = /(?:^|\.)(?:saavncdn\.com|jiosaavn\.com)$/i;
@@ -637,13 +636,7 @@ export async function resolveOfficialVideoApi(
     if (res.ok && ct.includes("json")) {
       const body = (await res.json()) as { videoId?: string | null; streamUrl?: string | null };
       const videoId = body.videoId && YT_ID_RE.test(body.videoId) ? body.videoId : null;
-      let streamUrl = body.streamUrl ? apiUrl(body.streamUrl) : null;
-      if (videoId && !streamUrl && !signal?.aborted) {
-        streamUrl = await Promise.race([
-          resolveClientVideoStreamUrl(videoId, signal).catch(() => null),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2800)),
-        ]);
-      }
+      const streamUrl = body.streamUrl ? apiUrl(body.streamUrl) : null;
       if (videoId || streamUrl) {
         return { videoId, streamUrl };
       }

@@ -24,6 +24,7 @@ import {
 } from "@/lib/ytm-themes";
 import { OfflineIndicator } from "@/components/pwa-controls";
 import { Backdrop } from "./backdrop";
+import { BomboLyricsLayer } from "./bombo-lyrics";
 import { CookieBanner } from "./cookie-banner";
 import { HomeView } from "./home-view";
 import { LegalFooter } from "./legal-footer";
@@ -547,6 +548,7 @@ export function Shell({ youtubeSlot }: { youtubeSlot?: React.ReactNode }) {
         </nav>
       </div>
 
+      <BomboLyricsLayer />
       <ThemeStageOverlay />
 
       {/* Overlays & Popups */}

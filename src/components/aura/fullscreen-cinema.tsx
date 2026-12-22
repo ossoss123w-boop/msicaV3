@@ -75,6 +75,7 @@ type BgYTPlayer = {
   pauseVideo: () => void;
   seekTo: (seconds: number, allowSeekAhead: boolean) => void;
   getCurrentTime?: () => number;
+  getPlayerState?: () => number;
   setPlaybackRate?: (rate: number) => void;
   mute: () => void;
   destroy?: () => void;
@@ -181,14 +182,17 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
   const ytContainerRef = useRef<HTMLDivElement>(null);
   const ytPlayerRef = useRef<BgYTPlayer | null>(null);
   const ytLoadedVideoIdRef = useRef<string | null>(null);
-  const ytSettledIdsRef = useRef<Set<string>>(new Set());
+  const ytSettleTimerRef = useRef<number>(0);
+  const ytFallbackTriedRef = useRef<Set<string>>(new Set());
   const playingRef = useRef(playing);
   const activeModeRef = useRef<"none" | "mp4" | "yt">("none");
   const lastDriftSeekAtRef = useRef<number>(0);
 
+  const trackRef = useRef(track);
+  trackRef.current = track;
   playingRef.current = playing;
 
-  // Resolve Official Music Video (never lyric/topic) once per track when video bg is enabled
+  // Resolve Official Music Video (never lyric/topic) once per track.id so metadata updates never cut the video
   useEffect(() => {
     setDirectStreamFailed(false);
     setVideoReady(false);
@@ -198,10 +202,12 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
     }
 
     const controller = new AbortController();
-    void resolveTrackBackgroundVideo(track, controller.signal)
+    void resolveTrackBackgroundVideo(trackRef.current, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
-          setResolvedVideo(res);
+          setResolvedVideo((prev) =>
+            prev.videoId === res.videoId && prev.streamUrl === res.streamUrl ? prev : res,
+          );
         }
       })
       .catch(() => {
@@ -213,7 +219,7 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
     return () => {
       controller.abort();
     };
-  }, [track, wantVideo]);
+  }, [track.id, wantVideo]);
 
   const useDirectHtmlVideo = wantVideo && Boolean(resolvedVideo.streamUrl) && !directStreamFailed;
   const useYtFallback = wantVideo && !useDirectHtmlVideo && Boolean(resolvedVideo.videoId);
@@ -241,6 +247,21 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
         hlsInstanceRef.current = hls;
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (data.fatal) {
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+              try {
+                hls.startLoad();
+                return;
+              } catch {
+                /* fall through */
+              }
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              try {
+                hls.recoverMediaError();
+                return;
+              } catch {
+                /* fall through */
+              }
+            }
             setVideoReady(false);
             setDirectStreamFailed(true);
             hls.destroy();
@@ -330,7 +351,8 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
         mountEl.className = "fs-video-yt-node";
         ytContainerRef.current.replaceChildren(mountEl);
 
-        new window.YT.Player(mountEl, {
+        const ytOptions = {
+          host: "https://www.youtube.com",
           width: "100%",
           height: "100%",
           videoId: targetVideoId,
@@ -378,21 +400,41 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
                 iframe.setAttribute("tabindex", "-1");
                 iframe.setAttribute("aria-hidden", "true");
                 iframe.setAttribute("allow", "autoplay; encrypted-media");
+                iframe.style.pointerEvents = "none";
                 iframe.referrerPolicy = "strict-origin-when-cross-origin";
               }
+              // Kick-start retry in case autoplay was briefly ignored during iframe hydration
+              window.setTimeout(() => {
+                if (cancelled || !ytPlayerRef.current || !playingRef.current) return;
+                try {
+                  const st = ytPlayerRef.current.getPlayerState?.();
+                  if (st !== 1 && st !== 3) {
+                    ytPlayerRef.current.mute();
+                    ytPlayerRef.current.playVideo();
+                  }
+                } catch {
+                  /* ignore */
+                }
+              }, 600);
             },
             onStateChange: (event: { data: number }) => {
               if (cancelled) return;
               if (event.data === 1) {
-                const settleDelay = ytSettledIdsRef.current.has(targetVideoId) ? 260 : 950;
-                window.setTimeout(() => {
-                  if (!cancelled && playingRef.current) {
-                    ytSettledIdsRef.current.add(targetVideoId);
+                if (ytSettleTimerRef.current) window.clearTimeout(ytSettleTimerRef.current);
+                ytSettleTimerRef.current = window.setTimeout(() => {
+                  ytSettleTimerRef.current = 0;
+                  if (!cancelled && ytLoadedVideoIdRef.current === targetVideoId) {
                     setVideoReady(true);
                   }
-                }, settleDelay);
-              } else if (event.data === 2 || event.data === 3) {
-                setVideoReady(false);
+                }, 120);
+              } else if (event.data === 2 && ytPlayerRef.current && playingRef.current) {
+                // Unexpected pause while audio is playing -> resume immediately so clip never freezes
+                try {
+                  ytPlayerRef.current.mute();
+                  ytPlayerRef.current.playVideo();
+                } catch {
+                  /* ignore */
+                }
               } else if (event.data === 0 && ytPlayerRef.current && playingRef.current) {
                 try {
                   ytPlayerRef.current.seekTo(0, true);
@@ -403,10 +445,25 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
               }
             },
             onError: () => {
-              if (!cancelled) setVideoReady(false);
+              if (ytSettleTimerRef.current) {
+                window.clearTimeout(ytSettleTimerRef.current);
+                ytSettleTimerRef.current = 0;
+              }
+              if (cancelled) return;
+              if (
+                targetVideoId !== track.id &&
+                /^[A-Za-z0-9_-]{10,12}$/.test(track.id) &&
+                !ytFallbackTriedRef.current.has(track.id)
+              ) {
+                ytFallbackTriedRef.current.add(track.id);
+                setResolvedVideo({ videoId: track.id, streamUrl: null });
+                return;
+              }
+              setVideoReady(false);
             },
           },
-        });
+        };
+        new window.YT.Player(mountEl, ytOptions as ConstructorParameters<typeof window.YT.Player>[1]);
       })
       .catch(() => {
         if (!cancelled) setVideoReady(false);
@@ -414,12 +471,20 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
 
     return () => {
       cancelled = true;
+      if (ytSettleTimerRef.current) {
+        window.clearTimeout(ytSettleTimerRef.current);
+        ytSettleTimerRef.current = 0;
+      }
     };
-  }, [useYtFallback, resolvedVideo.videoId]);
+  }, [useYtFallback, resolvedVideo.videoId, track.id]);
 
   // Destroy YT fallback cleanly on unmount
   useEffect(() => {
     return () => {
+      if (ytSettleTimerRef.current) {
+        window.clearTimeout(ytSettleTimerRef.current);
+        ytSettleTimerRef.current = 0;
+      }
       try {
         ytPlayerRef.current?.destroy?.();
       } catch {
@@ -473,9 +538,9 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
     return unsub;
   }, [wantVideo]);
 
-  // Gentle periodic drift correction keeping music video locked to the live audio clock
+  // Active watchdog keeping music video playing & locked to live audio clock (never freezes/cuts out)
   useEffect(() => {
-    if (!wantVideo || !playing || !videoReady) return;
+    if (!wantVideo || !playing) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
       const audioPos = getLivePlaybackProgress();
@@ -504,11 +569,16 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
         }
       } else if (activeModeRef.current === "yt" && ytPlayerRef.current) {
         try {
+          const ytState = ytPlayerRef.current.getPlayerState?.();
+          if (playingRef.current && (ytState === -1 || ytState === 2 || ytState === 5)) {
+            ytPlayerRef.current.mute();
+            ytPlayerRef.current.playVideo();
+          }
           ytPlayerRef.current.setPlaybackRate?.(speed);
           const ytCur = ytPlayerRef.current.getCurrentTime?.();
-          if (typeof ytCur === "number" && Number.isFinite(ytCur)) {
+          if (typeof ytCur === "number" && Number.isFinite(ytCur) && ytState === 1) {
             const drift = Math.abs(ytCur - audioPos);
-            if (drift > 1.6 && now - lastDriftSeekAtRef.current >= 4500) {
+            if (drift > 1.8 && now - lastDriftSeekAtRef.current >= 5000) {
               lastDriftSeekAtRef.current = now;
               ytPlayerRef.current.seekTo(Math.max(0, audioPos), true);
             }
@@ -517,21 +587,15 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
           /* ignore */
         }
       }
-    }, 1500);
+    }, 1200);
     return () => window.clearInterval(timer);
-  }, [wantVideo, playing, videoReady, speed]);
+  }, [wantVideo, playing, speed]);
 
   if (showPureBlack) {
     return <div className="fs-pure-frame" aria-hidden="true" />;
   }
 
-  const videoVisibleClass = videoReady
-    ? playing
-      ? "is-ready"
-      : useDirectHtmlVideo
-        ? "is-ready is-paused"
-        : ""
-    : "";
+  const videoVisibleClass = videoReady ? (playing ? "is-ready" : "is-ready is-paused") : "";
 
   const isVideoShowing = Boolean(videoVisibleClass);
   const showCustomBackdrop = !isVideoShowing && hasCustomPhoto && Boolean(hydratedCustomPhoto);
@@ -600,6 +664,23 @@ const CinemaBackgroundStage = memo(function CinemaBackgroundStage({
               setVideoReady(true);
             }}
             onCanPlay={() => setVideoReady(true)}
+            onEnded={(e) => {
+              const vid = e.currentTarget;
+              if (playingRef.current) {
+                try {
+                  vid.currentTime = 0;
+                  void vid.play().catch(() => undefined);
+                } catch {
+                  /* ignore */
+                }
+              }
+            }}
+            onStalled={(e) => {
+              const vid = e.currentTarget;
+              if (playingRef.current && vid.paused) {
+                void vid.play().catch(() => undefined);
+              }
+            }}
             onError={() => {
               setVideoReady(false);
               setDirectStreamFailed(true);
@@ -752,7 +833,7 @@ type CinemaLyricsStageProps = {
 };
 
 // Slight lead compensation for Web Audio decode buffer + frame paint latency
-const VISUAL_LATENCY_LEAD_MS = 85;
+const VISUAL_LATENCY_LEAD_MS = 0;
 
 function computeLyricIndices(
   synced: LyricsPayload["synced"],

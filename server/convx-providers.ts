@@ -480,12 +480,10 @@ function decodeHtmlEntities(text: string): string {
 
 // Verified global JioSaavn 320 kbps AAC proxy APIs (return full international + Spanish catalog with cors=*)
 const SAAVN_PROXY_SEARCH_ENDPOINTS = [
-  "https://jiosaavn-api-privatecvc2.vercel.app/search/songs",
   "https://saavn.sumit.co/api/search/songs",
 ];
 const SAAVN_PROXY_SONG_ENDPOINTS = [
   (id: string) => `https://saavn.sumit.co/api/songs/${encodeURIComponent(id)}`,
-  (id: string) => `https://jiosaavn-api-privatecvc2.vercel.app/songs?id=${encodeURIComponent(id)}`,
 ];
 const SAAVN_CDN_HOST_RE = /(?:^|\.)(?:saavncdn\.com|jiosaavn\.com)$/i;
 const SAAVN_STREAM_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -622,15 +620,81 @@ export async function searchJioSaavnTracks(query: string, limit = 10): Promise<A
   if (!q) return [];
   const count = Math.min(20, Math.max(limit + 4, 8));
 
-  // 1. Try verified global JioSaavn proxy APIs first (full international + Spanish catalog)
-  for (const endpoint of SAAVN_PROXY_SEARCH_ENDPOINTS) {
+  const searchDirect = async (): Promise<Array<Track & { decryptedUrl?: string }>> => {
+    try {
+      const res = await fetchWithTimeout(
+        `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&p=1&n=${count}&q=${encodeURIComponent(q)}`,
+        { headers: { accept: "application/json", "user-agent": BROWSER_UA } },
+        1800,
+      );
+      if (!res.ok) return [];
+      const data = (await res.json()) as { results?: SaavnSongRow[] };
+      const rows = Array.isArray(data.results) ? data.results : [];
+      const out: Array<Track & { decryptedUrl?: string }> = [];
+
+      for (const row of rows) {
+        const id = typeof row.id === "string" ? row.id.trim() : "";
+        const rawTitle = typeof row.title === "string" ? row.title : typeof row.song === "string" ? row.song : "";
+        const title = decodeHtmlEntities(rawTitle);
+        if (!/^[A-Za-z0-9_-]{4,24}$/.test(id) || !title) continue;
+
+        const rawDur = Number(row.more_info?.duration ?? row.duration ?? 0);
+        const duration = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 0;
+        if (duration > 0 && (duration < 30 || duration > 900)) continue;
+
+        const primaryFromMap =
+          row.more_info?.artistMap?.primary_artists
+            ?.map((a) => (typeof a?.name === "string" ? decodeHtmlEntities(a.name) : ""))
+            .filter(Boolean)
+            .join(", ") || "";
+        const rawArtist =
+          primaryFromMap ||
+          (typeof row.primary_artists === "string" ? decodeHtmlEntities(row.primary_artists) : "") ||
+          "JioSaavn";
+
+        const encrypted =
+          (typeof row.more_info?.encrypted_media_url === "string" && row.more_info.encrypted_media_url) ||
+          (typeof row.encrypted_media_url === "string" && row.encrypted_media_url) ||
+          "";
+        const decryptedUrl = encrypted ? decryptJioSaavnMediaUrl(encrypted) : null;
+        if (!decryptedUrl || !isSafeSaavnMediaUrl(decryptedUrl)) continue;
+
+        saavnStreamCache.set(id, { at: Date.now(), url: decryptedUrl, quality: SAAVN_320_QUALITY });
+
+        const rawImg = extractSaavnImageUrl(row.image);
+        const rawAlbum =
+          (typeof row.more_info?.album === "string" && decodeHtmlEntities(row.more_info.album)) ||
+          (typeof row.album === "string" && decodeHtmlEntities(row.album)) ||
+          undefined;
+
+        out.push({
+          id: `saavn:${id}`,
+          title,
+          artist: rawArtist,
+          duration,
+          engine: "stream",
+          streamUrl: decryptedUrl,
+          ...(rawAlbum ? { album: rawAlbum } : {}),
+          ...(rawImg ? { artworkUrl: rawImg } : {}),
+          ...(row.explicit_content === "1" ? { explicit: true } : {}),
+          decryptedUrl,
+        });
+        if (out.length >= limit) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  const searchProxy = async (endpoint: string): Promise<Array<Track & { decryptedUrl?: string }>> => {
     try {
       const res = await fetchWithTimeout(
         `${endpoint}?query=${encodeURIComponent(q)}&limit=${count}`,
         { headers: { accept: "application/json", "user-agent": BROWSER_UA } },
-        3200,
+        2000,
       );
-      if (!res.ok) continue;
+      if (!res.ok) return [];
       const body = (await res.json()) as { data?: { results?: SaavnProxySongRow[] } };
       const rows = Array.isArray(body.data?.results) ? body.data.results : [];
       const mapped: Array<Track & { decryptedUrl?: string }> = [];
@@ -639,77 +703,34 @@ export async function searchJioSaavnTracks(query: string, limit = 10): Promise<A
         if (track) mapped.push(track);
         if (mapped.length >= limit) break;
       }
-      if (mapped.length > 0) return mapped;
+      return mapped;
     } catch {
-      /* try next endpoint */
+      return [];
     }
-  }
+  };
 
-  // 2. Direct www.jiosaavn.com DES-ECB fallback
-  try {
-    const res = await fetchWithTimeout(
-      `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&p=1&n=${count}&q=${encodeURIComponent(q)}`,
-      { headers: { accept: "application/json", "user-agent": BROWSER_UA } },
-      2400,
-    );
-    if (!res.ok) return [];
-    const data = (await res.json()) as { results?: SaavnSongRow[] };
-    const rows = Array.isArray(data.results) ? data.results : [];
-    const out: Array<Track & { decryptedUrl?: string }> = [];
-
-    for (const row of rows) {
-      const id = typeof row.id === "string" ? row.id.trim() : "";
-      const rawTitle = typeof row.title === "string" ? row.title : typeof row.song === "string" ? row.song : "";
-      const title = decodeHtmlEntities(rawTitle);
-      if (!/^[A-Za-z0-9_-]{4,24}$/.test(id) || !title) continue;
-
-      const rawDur = Number(row.more_info?.duration ?? row.duration ?? 0);
-      const duration = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 0;
-      if (duration > 0 && (duration < 30 || duration > 900)) continue;
-
-      const primaryFromMap =
-        row.more_info?.artistMap?.primary_artists
-          ?.map((a) => (typeof a?.name === "string" ? decodeHtmlEntities(a.name) : ""))
-          .filter(Boolean)
-          .join(", ") || "";
-      const rawArtist =
-        primaryFromMap ||
-        (typeof row.primary_artists === "string" ? decodeHtmlEntities(row.primary_artists) : "") ||
-        "JioSaavn";
-
-      const encrypted =
-        (typeof row.more_info?.encrypted_media_url === "string" && row.more_info.encrypted_media_url) ||
-        (typeof row.encrypted_media_url === "string" && row.encrypted_media_url) ||
-        "";
-      const decryptedUrl = encrypted ? decryptJioSaavnMediaUrl(encrypted) : null;
-      if (!decryptedUrl || !isSafeSaavnMediaUrl(decryptedUrl)) continue;
-
-      saavnStreamCache.set(id, { at: Date.now(), url: decryptedUrl, quality: SAAVN_320_QUALITY });
-
-      const rawImg = extractSaavnImageUrl(row.image);
-      const rawAlbum =
-        (typeof row.more_info?.album === "string" && decodeHtmlEntities(row.more_info.album)) ||
-        (typeof row.album === "string" && decodeHtmlEntities(row.album)) ||
-        undefined;
-
-      out.push({
-        id: `saavn:${id}`,
-        title,
-        artist: rawArtist,
-        duration,
-        engine: "stream",
-        streamUrl: decryptedUrl,
-        ...(rawAlbum ? { album: rawAlbum } : {}),
-        ...(rawImg ? { artworkUrl: rawImg } : {}),
-        ...(row.explicit_content === "1" ? { explicit: true } : {}),
-        decryptedUrl,
-      });
-      if (out.length >= limit) break;
+  // Race direct www.jiosaavn.com (~300ms) and live proxy mirror (~650ms) in parallel
+  const tasks = [searchDirect(), ...SAAVN_PROXY_SEARCH_ENDPOINTS.map((ep) => searchProxy(ep))];
+  return new Promise((resolve) => {
+    let pending = tasks.length;
+    let settled = false;
+    const onDone = (rows: Array<Track & { decryptedUrl?: string }>) => {
+      if (settled) return;
+      if (rows.length > 0) {
+        settled = true;
+        resolve(rows);
+        return;
+      }
+      pending -= 1;
+      if (pending <= 0) {
+        settled = true;
+        resolve([]);
+      }
+    };
+    for (const task of tasks) {
+      task.then(onDone, () => onDone([]));
     }
-    return out;
-  } catch {
-    return [];
-  }
+  });
 }
 
 export async function resolveJioSaavnStream(saavnId: string): Promise<{

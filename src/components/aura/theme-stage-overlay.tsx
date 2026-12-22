@@ -81,6 +81,10 @@ export function ThemeStageOverlay() {
   const colorstyleAutoSync = usePrefs((s) => s.colorstyleAutoSync);
   const colorstyleShowClock = usePrefs((s) => s.colorstyleShowClock);
   const liked = usePrefs((s) => s.liked);
+  const lyricOffsetMs = usePrefs((s) => s.lyricOffsetMs);
+  const songLyricOffsets = usePrefs((s) => s.songLyricOffsets);
+  const lineOffsetMs = usePrefs((s) => s.lineOffsetMs);
+  const wordOffsetMs = usePrefs((s) => s.wordOffsetMs);
   const toggleLike = usePrefs((s) => s.toggleLike);
   const remember = usePrefs((s) => s.remember);
   const updatePrefs = usePrefs((s) => s.updatePrefs);
@@ -596,7 +600,8 @@ export function ThemeStageOverlay() {
    * VIDEO 4: COLORSTYLE VISUAL + KINETIC LYRICS + STYLE/FONT DROPDOWN
    * ===================================================================== */
   const synced = lyricsData?.synced ?? [];
-  const effectiveMs = liveProgress * 1000 + 85;
+  const trackOffsetMs = songLyricOffsets[activeTrack.id] ?? 0;
+  const effectiveMs = liveProgress * 1000 + lyricOffsetMs + trackOffsetMs + lineOffsetMs;
   let activeLineIdx = -1;
   for (let i = 0; i < synced.length; i += 1) {
     if ((synced[i]?.timeMs ?? 0) <= effectiveMs) activeLineIdx = i;
@@ -609,7 +614,7 @@ export function ThemeStageOverlay() {
   const activeWordIdx = activeLine
     ? computeActiveWordIndex(
         words,
-        effectiveMs,
+        effectiveMs + wordOffsetMs,
         activeLine.timeMs,
         nextLineStartMs,
         activeLine.words,

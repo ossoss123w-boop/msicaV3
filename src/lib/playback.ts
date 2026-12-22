@@ -99,7 +99,7 @@ let lastSavedPlaybackAt = 0;
 let ytSeekHoldUntil = 0;
 let lastHistoryPlayToken = "";
 let lyricsFetchedForDuration = 0;
-let lyricsAutoRefreshedTrackId: string | null = null;
+let lyricsAutoRefreshedKey: string | null = null;
 /**
  * Crossfade / Automix bookkeeping.
  * `crossfadeNextTrackId` identifies the track pre-buffered in the secondary
@@ -508,6 +508,7 @@ async function runCrossfade(): Promise<boolean> {
   tryAttachAudioDspIfSafe();
   syncAudioPrefsToEngines();
   ensureNativeBgWatchdog();
+  lyricsAutoRefreshedKey = null;
   void loadLyricsForCurrentTrack();
   void loadSponsorSegmentsIfVideo(nextTrack);
   prefetchNextStream();
@@ -788,6 +789,7 @@ async function resolveYoutubeFallbackId(track: Track): Promise<string | null> {
 }
 
 const officialVideoCache = new Map<string, ResolvedOfficialVideoInfo>();
+const inflightVideoResolves = new Map<string, Promise<ResolvedOfficialVideoInfo>>();
 
 export async function resolveTrackBackgroundVideo(
   track: Track | null,
@@ -798,13 +800,26 @@ export async function resolveTrackBackgroundVideo(
   }
   const cached = officialVideoCache.get(track.id);
   if (cached) return cached;
+  if (!signal) {
+    const existing = inflightVideoResolves.get(track.id);
+    if (existing) return existing;
+  }
   const storeDur = Math.round(usePlayer.getState().duration || track.duration || 0);
   const trackWithDur = storeDur > 0 && track.duration !== storeDur ? { ...track, duration: storeDur } : track;
-  const resolved = await resolveOfficialVideoApi(trackWithDur, signal);
-  if (!signal?.aborted && (resolved.videoId || resolved.streamUrl)) {
-    officialVideoCache.set(track.id, resolved);
+  const promise = resolveOfficialVideoApi(trackWithDur, signal)
+    .then((resolved) => {
+      if (!signal?.aborted && (resolved.videoId || resolved.streamUrl)) {
+        officialVideoCache.set(track.id, resolved);
+      }
+      return resolved;
+    })
+    .finally(() => {
+      inflightVideoResolves.delete(track.id);
+    });
+  if (!signal) {
+    inflightVideoResolves.set(track.id, promise);
   }
-  return resolved;
+  return promise;
 }
 
 export async function resolveTrackBackgroundVideoId(track: Track | null): Promise<string | null> {
@@ -887,16 +902,17 @@ export async function loadLyricsForCurrentTrack(force = false) {
 
 function maybeRefreshLyricsForResolvedDuration(track: Track | null, resolvedDuration: number) {
   if (!track || resolvedDuration <= 0) return;
-  if (lyricsAutoRefreshedTrackId === track.id) return;
+  const rounded = Math.round(resolvedDuration);
+  const refreshKey = `${track.id}::${rounded}`;
+  if (lyricsAutoRefreshedKey === refreshKey) return;
   const st = usePlayer.getState();
   if (st.lyricsLoading) return;
-  const rounded = Math.round(resolvedDuration);
   const needsSyncUpgrade = !st.lyricsData || st.lyricsData.synced.length === 0;
   const durationShifted = Math.abs(rounded - lyricsFetchedForDuration) >= 2;
   const sourceDurMismatch =
     Boolean(st.lyricsData?.durationSec) && Math.abs(rounded - (st.lyricsData?.durationSec ?? rounded)) >= 4;
   if (needsSyncUpgrade || durationShifted || sourceDurMismatch) {
-    lyricsAutoRefreshedTrackId = track.id;
+    lyricsAutoRefreshedKey = refreshKey;
     void loadLyricsForCurrentTrack(true);
   }
 }
@@ -968,7 +984,7 @@ async function arm(track: Track, initialSeekSec = 0) {
   if (!hasDirectHttps) {
     syncKeepaliveForPhase("resolving", "native");
   }
-  lyricsAutoRefreshedTrackId = null;
+  lyricsAutoRefreshedKey = null;
   if (typeof window !== "undefined") {
     window.setTimeout(() => {
       if (serial !== armSerial) return;
@@ -981,6 +997,7 @@ async function arm(track: Track, initialSeekSec = 0) {
       installMediaSession();
       void loadLyricsForCurrentTrack();
       void loadSponsorSegmentsIfVideo(track);
+      void resolveTrackBackgroundVideo(track).catch(() => undefined);
     }, 0);
   } else {
     recordPlayedTrackInHistory(track, String(serial));
@@ -1025,6 +1042,10 @@ async function arm(track: Track, initialSeekSec = 0) {
 
     let resolved = getCachedResolvedStream(track);
     if (!resolved) {
+      if (typeof document === "undefined" || !document.hidden) {
+        pauseNativeAudio();
+        pauseVideo();
+      }
       resolved = await resolveAndCacheStream(track);
       if (serial !== armSerial) return;
     }

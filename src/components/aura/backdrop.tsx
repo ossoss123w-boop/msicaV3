@@ -43,7 +43,7 @@ function AnimeVideoStage({ clipId }: { clipId: string; playing?: boolean; motion
         preload="metadata"
         data-testid="anime-stage-video"
         data-clip-id={clip.id}
-        className="w-full h-full object-contain"
+        className="w-full h-full object-cover"
       />
       <div
         className="absolute inset-0 pointer-events-none"

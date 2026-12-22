@@ -399,6 +399,7 @@ export async function runSearch(
       source: activeSources > 1 ? "mixed" : source,
     };
     searchCache.set(key, { at: Date.now(), body });
+    warmTracksInBackground(combined.slice(0, 6), preferSource);
     return body;
   }
 
@@ -1181,19 +1182,9 @@ export async function resolveOfficialMusicVideo(input: {
     return emptyRes;
   }
 
-  // Probe lightweight H.264 MP4 or HLS stream so the background plays inside custom HTML5 <video>
-  const directVideo = await Promise.race([
-    resolveYouTubeDirectVideo(resolvedVideoId).catch(() => null),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 2600)),
-  ]);
-
   const result: ResolvedOfficialVideo = {
     videoId: resolvedVideoId,
-    streamUrl: directVideo
-      ? directVideo.isHls
-        ? directVideo.url
-        : `/api/stream?ytv=${encodeURIComponent(resolvedVideoId)}`
-      : null,
+    streamUrl: null,
     ...(picked ? { title: picked.rawTitle, channel: picked.channel } : {}),
   };
 

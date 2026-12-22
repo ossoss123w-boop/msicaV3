@@ -531,7 +531,7 @@ async function findSoundCloudMatchStream(
   const pickFromBatches = async (
     queries: string[],
   ): Promise<{ url: string; kind: "mp3" | "hls"; duration: number } | null> => {
-    const settled = await Promise.allSettled(queries.map((q) => fetchScSearchRaw(q, 22, 2300)));
+    const settled = await Promise.allSettled(queries.map((q) => fetchScSearchRaw(q, 18, 1600)));
     const candidates: Array<{ raw: ScTrackRaw; track: Track; score: number }> = [];
 
     for (const entry of settled) {
@@ -771,35 +771,59 @@ export async function resolveBestNativeStream(input: {
   if (id.startsWith("sc:")) {
     const scId = id.slice(3);
     if (prefer === "youtube" && title) {
-      const ytMatchId = await withSoftTimeout(findYouTubeMusicMatchId(title, artist, duration), 2200, null);
-      if (ytMatchId) {
-        const ytDirect = await withSoftTimeout(resolveYouTubeDirectAudio(ytMatchId), 2400, null);
-        if (ytDirect) {
-          const hit: ResolvedNativeStream = {
-            url: `/api/stream?yt=${encodeURIComponent(ytMatchId)}`,
-            kind: "mp4",
-            source: "youtube_vr",
-            fallbackYtId: ytMatchId,
-            quality: buildYoutubeQuality(ytDirect.mimeType),
-          };
-          resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-          return hit;
-        }
-      }
-      const scDirect = await withSoftTimeout(resolveSoundCloudStreamById(scId), 2400, null);
-      if (scDirect) {
-        const hit: ResolvedNativeStream = {
-          url: scDirect.url,
-          kind: scDirect.kind,
-          source: "soundcloud",
-          quality: SOUNDCLOUD_QUALITY,
-          ...(ytMatchId ? { fallbackYtId: ytMatchId } : {}),
+      const scDirectPromise = withSoftTimeout(resolveSoundCloudStreamById(scId), 1600, null);
+      const ytDirectPromise = (async (): Promise<{ ytId: string; mimeType?: string } | null> => {
+        const ytId = await withSoftTimeout(findYouTubeMusicMatchId(title, artist, duration), 1400, null);
+        if (!ytId) return null;
+        const ytDirect = await withSoftTimeout(resolveYouTubeDirectAudio(ytId), 1400, null);
+        return ytDirect ? { ytId, mimeType: ytDirect.mimeType } : null;
+      })();
+
+      const firstHit = await new Promise<ResolvedNativeStream | null>((resolve) => {
+        let pending = 2;
+        let settled = false;
+        const onDone = (val: ResolvedNativeStream | null) => {
+          if (settled) return;
+          if (val) {
+            settled = true;
+            resolve(val);
+            return;
+          }
+          pending -= 1;
+          if (pending <= 0) {
+            settled = true;
+            resolve(null);
+          }
         };
-        resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-        return hit;
-      }
-      if (ytMatchId) {
-        return { url: null, kind: null, source: "none", fallbackYtId: ytMatchId };
+        scDirectPromise
+          .then((scDirect) =>
+            scDirect
+              ? {
+                  url: scDirect.url,
+                  kind: scDirect.kind,
+                  source: "soundcloud" as const,
+                  quality: SOUNDCLOUD_QUALITY,
+                }
+              : null,
+          )
+          .then(onDone, () => onDone(null));
+        ytDirectPromise
+          .then((ytHit) =>
+            ytHit
+              ? {
+                  url: `/api/stream?yt=${encodeURIComponent(ytHit.ytId)}`,
+                  kind: "mp4" as const,
+                  source: "youtube_vr" as const,
+                  fallbackYtId: ytHit.ytId,
+                  quality: buildYoutubeQuality(ytHit.mimeType),
+                }
+              : null,
+          )
+          .then(onDone, () => onDone(null));
+      });
+      if (firstHit) {
+        resolvedStreamCache.set(cacheKey, { at: Date.now(), value: firstHit });
+        return firstHit;
       }
     }
 
@@ -899,7 +923,7 @@ export async function resolveBestNativeStream(input: {
   const fallbackYtId = YT_ID_RE.test(id) ? id : undefined;
 
   const saavnPromise: Promise<ResolvedNativeStream | null> = title
-    ? withSoftTimeout(findJioSaavnMatchTrack(title, artist, duration), 3200, null).then((hit) =>
+    ? withSoftTimeout(findJioSaavnMatchTrack(title, artist, duration), 1800, null).then((hit) =>
         hit
           ? {
               url: hit.directUrl ?? `/api/stream?saavn=${encodeURIComponent(hit.id)}`,
@@ -913,7 +937,7 @@ export async function resolveBestNativeStream(input: {
     : Promise.resolve(null);
 
   const ytPromise: Promise<ResolvedNativeStream | null> = fallbackYtId
-    ? withSoftTimeout(resolveYouTubeDirectAudio(fallbackYtId), 2000, null).then((ytRes) =>
+    ? withSoftTimeout(resolveYouTubeDirectAudio(fallbackYtId), 1400, null).then((ytRes) =>
         ytRes
           ? {
               url: `/api/stream?yt=${encodeURIComponent(fallbackYtId)}`,
@@ -926,9 +950,23 @@ export async function resolveBestNativeStream(input: {
       )
     : Promise.resolve(null);
 
-  // Instant-start race: return immediately as soon as the fastest verified 320kbps AAC / native stream resolves
+  const scMatchPromise: Promise<ResolvedNativeStream | null> = title
+    ? withSoftTimeout(findSoundCloudMatchStream(title, artist, duration), 2000, null).then((scRes) =>
+        scRes
+          ? {
+              url: scRes.url,
+              kind: scRes.kind,
+              source: "soundcloud",
+              quality: SOUNDCLOUD_QUALITY,
+              ...(fallbackYtId ? { fallbackYtId } : {}),
+            }
+          : null,
+      )
+    : Promise.resolve(null);
+
+  // Instant-start parallel race: JioSaavn 320, SoundCloud, and YouTube native all race together
   const fastHit = await new Promise<ResolvedNativeStream | null>((resolve) => {
-    let pending = 2;
+    let pending = 3;
     let settled = false;
     const onDone = (val: ResolvedNativeStream | null) => {
       if (settled) return;
@@ -944,6 +982,7 @@ export async function resolveBestNativeStream(input: {
       }
     };
     saavnPromise.then(onDone, () => onDone(null));
+    scMatchPromise.then(onDone, () => onDone(null));
     ytPromise.then(onDone, () => onDone(null));
   });
 
@@ -952,18 +991,17 @@ export async function resolveBestNativeStream(input: {
     return fastHit;
   }
 
-  // Fallback race only if both fast paths missed
+  // Fallback race only if all fast paths missed
   const ytLookupPromise = fallbackYtId
     ? Promise.resolve(fallbackYtId)
     : prefer === "youtube" && title
-      ? withSoftTimeout(findYouTubeMusicMatchId(title, artist, duration), 2200, null)
+      ? withSoftTimeout(findYouTubeMusicMatchId(title, artist, duration), 1600, null)
       : Promise.resolve(null);
 
-  const [ytCandidateId, tidalRes, scRes, audRes] = await Promise.all([
+  const [ytCandidateId, tidalRes, audRes] = await Promise.all([
     ytLookupPromise,
-    title ? withSoftTimeout(findTidalMatchTrack(title, artist, duration), 1800, null) : Promise.resolve(null),
-    title ? withSoftTimeout(findSoundCloudMatchStream(title, artist, duration), 2200, null) : Promise.resolve(null),
-    title ? withSoftTimeout(findAudiusMatchStream(title, artist, duration), 2200, null) : Promise.resolve(null),
+    title ? withSoftTimeout(findTidalMatchTrack(title, artist, duration), 1400, null) : Promise.resolve(null),
+    title ? withSoftTimeout(findAudiusMatchStream(title, artist, duration), 1500, null) : Promise.resolve(null),
   ]);
 
   if (tidalRes) {
@@ -972,17 +1010,6 @@ export async function resolveBestNativeStream(input: {
       kind: "stream",
       source: "tidal",
       quality: tidalRes.quality,
-      ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
-    };
-    resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });
-    return hit;
-  }
-  if (scRes) {
-    const hit: ResolvedNativeStream = {
-      url: scRes.url,
-      kind: scRes.kind,
-      source: "soundcloud",
-      quality: SOUNDCLOUD_QUALITY,
       ...(ytCandidateId ? { fallbackYtId: ytCandidateId } : {}),
     };
     resolvedStreamCache.set(cacheKey, { at: Date.now(), value: hit });

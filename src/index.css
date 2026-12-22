@@ -2377,7 +2377,7 @@ html[data-fs-active="true"] .scene {
   position: absolute;
   inset: 0;
   opacity: 0;
-  transition: opacity 380ms ease;
+  transition: opacity 220ms ease;
   overflow: hidden;
   pointer-events: none;
   contain: strict;
@@ -2386,7 +2386,7 @@ html[data-fs-active="true"] .scene {
   opacity: 1;
 }
 .fs-video-wrap.is-ready.is-paused {
-  opacity: 0.94;
+  opacity: 1;
 }
 .fs-video-media {
   position: absolute;
@@ -2399,14 +2399,22 @@ html[data-fs-active="true"] .scene {
   transform: translateZ(0);
 }
 .fs-video-iframe-shell,
-.fs-video-yt-node,
+.fs-video-yt-node {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+  filter: none;
+}
 .fs-video-iframe-shell iframe {
   position: absolute;
   top: 50%;
   left: 50%;
   width: max(100vw, 177.78vh);
   height: max(100vh, 56.25vw);
-  transform: translate(-50%, -50%) scale(1.08);
+  transform: translate(-50%, -50%) scale(1.28);
   border: 0;
   pointer-events: none;
   filter: none;
@@ -2416,10 +2424,11 @@ html[data-fs-active="true"] .scene {
   inset: 0;
   pointer-events: none;
   background: radial-gradient(circle at center, rgba(0, 0, 0, 0) 32%, rgba(0, 0, 0, 0.3) 100%);
-  transition: background 280ms ease;
+  transition: opacity 220ms ease, background 220ms ease;
 }
 .fs-bg-scrim.is-video-active {
-  background: transparent;
+  background: none;
+  opacity: 0;
 }
 .fs-bg-scrim.is-custom-active {
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0) 40%, rgba(0, 0, 0, 0.24) 100%);

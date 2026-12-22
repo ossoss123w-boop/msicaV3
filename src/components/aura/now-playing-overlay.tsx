@@ -200,7 +200,7 @@ export function NowPlayingOverlay() {
     return () => window.clearInterval(timer);
   }, [open, npTab, playing, highRefreshLyrics]);
 
-  const effectiveMs = liveProgress * 1000 + lyricOffsetMs + trackOffsetMs + lineOffsetMs + 85;
+  const effectiveMs = liveProgress * 1000 + lyricOffsetMs + trackOffsetMs + lineOffsetMs;
 
   // Live audio visualizer bars
   useEffect(() => {
@@ -690,12 +690,14 @@ export function NowPlayingOverlay() {
                 className="w-full h-full object-cover rounded-2xl border border-white/15 shadow-2xl"
               />
             ) : overlayYtId ? (
-              <iframe
-                title={`Vídeo oficial de ${track.title}`}
-                src={`https://www.youtube.com/embed/${encodeURIComponent(overlayYtId)}?rel=0&mute=1&autoplay=${playing ? 1 : 0}&controls=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&playsinline=1`}
-                className="w-full h-full rounded-2xl border border-white/15 shadow-2xl"
-                allow="accelerometer; autoplay; encrypted-media; picture-in-picture"
-              />
+              <div className="relative w-full h-full overflow-hidden rounded-2xl border border-white/15 shadow-2xl bg-black">
+                <iframe
+                  title={`Vídeo oficial de ${track.title}`}
+                  src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(overlayYtId)}?rel=0&mute=1&autoplay=${playing ? 1 : 0}&controls=0&disablekb=1&fs=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&playsinline=1`}
+                  className="w-full h-full scale-[1.22] pointer-events-none border-0"
+                  allow="accelerometer; autoplay; encrypted-media"
+                />
+              </div>
             ) : (
               <div className="relative w-full h-full flex items-center justify-center">
                 <img

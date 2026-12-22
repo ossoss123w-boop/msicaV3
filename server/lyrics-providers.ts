@@ -114,8 +114,15 @@ export function scoreLyricCandidateRecord(
 
   let score = hasSynced ? (cand.timingMode === "word" ? 275 : 155) : 15;
 
+  const lastLineMs = hasSynced ? (cand.synced[cand.synced.length - 1]?.timeMs ?? 0) : 0;
+  const durationDiff =
+    targetDurationSec && targetDurationSec > 0 && cand.durationSec && cand.durationSec > 0
+      ? Math.abs(cand.durationSec - targetDurationSec)
+      : null;
+
   if (cand.trustedMatch) {
-    score += 95;
+    // Only give full trustedMatch bonus when duration agrees (or is unknown)
+    score += durationDiff !== null && durationDiff > 5 ? 15 : 95;
   } else if (wantedTitle && gotTitle) {
     if (gotTitle === wantedTitle) {
       score += 110;
@@ -146,18 +153,28 @@ export function scoreLyricCandidateRecord(
     }
   }
 
-  // Duration closeness is crucial to prevent studio-audio vs music-video drift
+  // Penalize corrupt rows whose timestamps run past their own declared duration
+  if (hasSynced && cand.durationSec && cand.durationSec > 0 && lastLineMs > (cand.durationSec + 3) * 1000) {
+    score -= 260;
+  }
+
+  // Duration closeness is crucial to prevent studio-audio vs music-video/edit drift
   if (targetDurationSec && targetDurationSec > 0) {
-    if (cand.durationSec && cand.durationSec > 0) {
-      const diff = Math.abs(cand.durationSec - targetDurationSec);
-      if (diff <= 2) score += 140;
-      else if (diff <= 5) score += 95;
-      else if (diff <= 10) score += 45;
-      else if (diff <= 18) score += 10;
-      else if (diff <= 26) score -= 60;
+    if (durationDiff !== null) {
+      if (durationDiff <= 1) score += 210;
+      else if (durationDiff <= 2) score += 180;
+      else if (durationDiff <= 4) score += 135;
+      else if (durationDiff <= 7) score += 55;
+      else if (durationDiff <= 11) score -= 25;
+      else if (durationDiff <= 18) score -= 95;
+      else if (durationDiff <= 26) score -= 155;
       else return -850;
     } else {
-      score -= 35;
+      // Missing candidate duration: lightly penalize and catch obvious overflow vs target
+      score -= 40;
+      if (hasSynced && lastLineMs > (targetDurationSec + 5) * 1000) {
+        score -= 180;
+      }
     }
   }
 
@@ -208,7 +225,11 @@ async function queryBetterLyricsProvider(
       timingMode: parsed.timingMode,
       trustedMatch: true,
     });
-    break;
+    const durOk =
+      !roundedDur ||
+      !parsed.durationSec ||
+      Math.abs(parsed.durationSec - roundedDur) <= 6;
+    if (durOk) break;
   }
   return out;
 }
@@ -314,6 +335,12 @@ async function queryKuGouProvider(
       }
       return true;
     })
+    .sort((a, b) => {
+      if (!durationSec || durationSec <= 0) return 0;
+      const da = typeof a.duration === "number" && a.duration > 0 ? Math.abs(a.duration - durationSec) : 999;
+      const db = typeof b.duration === "number" && b.duration > 0 ? Math.abs(b.duration - durationSec) : 999;
+      return da - db;
+    })
     .slice(0, 2);
 
   const out: LyricCandidateRecord[] = [];
@@ -345,21 +372,22 @@ async function queryKuGouProvider(
     const synced = parseLrcTimestampLines(decoded);
     if (synced.length < 3) continue;
     const hasWords = synced.some((line) => Array.isArray(line.words) && line.words.length >= 2);
+    const candDur =
+      typeof song.duration === "number" && song.duration > 0
+        ? song.duration
+        : typeof top.duration === "number" && top.duration > 1000
+          ? Math.round(top.duration / 1000)
+          : undefined;
     out.push({
       source: "kugou",
       synced,
       plain: synced.map((l) => l.text).join("\n"),
       candTitle: song.songname ?? v.title,
       candArtist: song.singername ?? v.artist,
-      durationSec:
-        typeof song.duration === "number" && song.duration > 0
-          ? song.duration
-          : typeof top.duration === "number" && top.duration > 1000
-            ? Math.round(top.duration / 1000)
-            : undefined,
+      durationSec: candDur,
       timingMode: hasWords ? "word" : "line",
     });
-    break;
+    if (!durationSec || !candDur || Math.abs(candDur - durationSec) <= 4) break;
   }
   return out;
 }
@@ -402,6 +430,12 @@ async function queryNetEaseProvider(
       }
       return true;
     })
+    .sort((a, b) => {
+      if (!durationSec || durationSec <= 0) return 0;
+      const sa = typeof a.duration === "number" && a.duration > 1000 ? Math.round(a.duration / 1000) : 0;
+      const sb = typeof b.duration === "number" && b.duration > 1000 ? Math.round(b.duration / 1000) : 0;
+      return (sa > 0 ? Math.abs(sa - durationSec) : 999) - (sb > 0 ? Math.abs(sb - durationSec) : 999);
+    })
     .slice(0, 2);
 
   const out: LyricCandidateRecord[] = [];
@@ -426,6 +460,10 @@ async function queryNetEaseProvider(
     const artistNames = Array.isArray(song.artists)
       ? song.artists.map((a) => a.name).filter((n): n is string => Boolean(n)).join(", ")
       : v.artist;
+    const candDur =
+      typeof song.duration === "number" && song.duration > 1000
+        ? Math.round(song.duration / 1000)
+        : undefined;
     out.push({
       source: "netease",
       synced,
@@ -433,13 +471,10 @@ async function queryNetEaseProvider(
       candTitle: song.name ?? v.title,
       candArtist: artistNames || v.artist,
       albumName: song.album?.name,
-      durationSec:
-        typeof song.duration === "number" && song.duration > 1000
-          ? Math.round(song.duration / 1000)
-          : undefined,
+      durationSec: candDur,
       timingMode: hasWords ? "word" : "line",
     });
-    break;
+    if (!durationSec || !candDur || Math.abs(candDur - durationSec) <= 4) break;
   }
   return out;
 }
